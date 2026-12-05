@@ -27,7 +27,9 @@ Setup (no alert is sent until these are set):
 3. In Vercel → your project → Settings → Environment Variables (Production), add:
    - `TELEGRAM_BOT_TOKEN` — the BotFather token
    - `TELEGRAM_CHAT_ID` — your chat id
-   - Optional: `ARBITRAGE_MIN_SPREAD_PERCENT` (default `0.1`), `ARBITRAGE_ALERT_COOLDOWN_SECONDS` (default `900`), `ALERTS_CHECK_SECRET` (protects the check endpoint).
+   - Optional: `ARBITRAGE_MIN_SPREAD_PERCENT` (default `0.1`), `ARBITRAGE_ALERT_COOLDOWN_SECONDS` (default `900`), `ARBITRAGE_MESSAGE_TEMPLATE` (custom text), `ALERTS_CHECK_SECRET` (protects the check endpoint).
+
+The same token/chat also drives the price-move alerts below.
 
 To get alerts even when the dashboard is closed, ping the check endpoint every minute with a free scheduler such as [cron-job.org](https://cron-job.org):
 
@@ -35,7 +37,57 @@ To get alerts even when the dashboard is closed, ping the check endpoint every m
 GET https://<your-domain>/api/alerts/check?secret=<ALERTS_CHECK_SECRET>
 ```
 
-It checks both USD and KHR markets on all four exchanges and returns a JSON summary (which opportunities were found, whether Telegram is configured, and whether an alert was sent). Add `?force=1` to bypass the cooldown for a manual test.
+It checks both USD and KHR markets on all four exchanges and returns a JSON summary (which opportunities were found, price moves, whether Telegram is configured, and whether an alert was sent). Add `?force=1` to bypass the cooldown for a manual test.
+
+## Price-move Telegram alerts
+
+The bot also messages you **every time the best price moves**, on every exchange, on both sides, in both fiat markets. The first check of a price only records a baseline; after that each refresh (and each check-endpoint call) compares the current best ABA ad with the last price the bot alerted on and sends one Telegram message with a block per move:
+
+```text
+📈 P2P price move — OKX USDT/USD
+Buy side — you buy USDT
+Price: 1.0000 → 1.0010 USD/USDT (+0.100%)
+Merchant: Buyer
+```
+
+Setup only needs the same `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` as the arbitrage alerts. Optional environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PRICE_MOVE_ALERTS_ENABLED` | `true` | Set to `0`, `false`, or `off` to turn price-move alerts off. |
+| `PRICE_MOVE_MIN_PERCENT` | `0` | Minimum move since the last alert, in percent of the previous price (e.g. `0.05` = 0.05%). `0` alerts on every change. |
+| `PRICE_MOVE_MIN_ABSOLUTE` | `0` | Minimum move since the last alert, in fiat per USDT (e.g. `0.001` = $0.001). |
+| `PRICE_MOVE_ALERT_COOLDOWN_SECONDS` | `0` | How long one exchange/side stays quiet after a move alert. `0` alerts on every move; `60` limits it to once a minute. |
+| `PRICE_MOVE_MESSAGE_TEMPLATE` | built-in text | Your own message (see below). |
+| `ARBITRAGE_MESSAGE_TEMPLATE` | built-in text | Your own arbitrage message, using the same placeholders. |
+
+Moves below the thresholds are not forgotten: the baseline stays at the last alerted price, so several tiny drifts add up and alert once they cross the threshold. An exchange side that is temporarily unavailable keeps its old baseline instead of resetting it.
+
+### Custom messages
+
+`PRICE_MOVE_MESSAGE_TEMPLATE` replaces the text of each move block; several moves in one check are joined into one Telegram message with a blank line between blocks, and the built-in footer is dropped so you control the whole message. Use `\n` for a line break (Vercel's env editor is single-line). Example:
+
+```text
+PRICE_MOVE_MESSAGE_TEMPLATE={arrow} {exchange} {pair} {sideLabel}\n{previousPrice} → {price} ({changePercent}) · {merchant}
+```
+
+Placeholders (case-insensitive; an unknown `{placeholder}` is left as written so typos are easy to spot):
+
+| Placeholder | Example |
+| --- | --- |
+| `{arrow}` / `{direction}` | `📈` / `up` (or `📉` / `down`) |
+| `{exchange}` / `{exchangeId}` | `OKX` / `okx` |
+| `{asset}` / `{fiat}` / `{pair}` | `USDT` / `USD` / `USDT/USD` |
+| `{side}` / `{sideLabel}` | `buy` / `Buy side — you buy USDT` |
+| `{price}`, `{currentPrice}`, `{newPrice}` | `1.0010` |
+| `{previousPrice}` / `{oldPrice}` | `1.0000` |
+| `{change}` / `{changePercent}` | `+0.0010` / `+0.100%` |
+| `{merchant}` / `{merchantId}` | `Buyer` / `merchant-1` |
+| `{checkedAt}` | `2026-12-05T10:00:00.000Z` |
+
+`ARBITRAGE_MESSAGE_TEMPLATE` accepts `{exchange}`, `{exchangeId}`, `{asset}`, `{fiat}`, `{pair}`, `{buyPrice}`, `{sellPrice}`, `{buyMerchant}`, `{sellMerchant}`, `{spread}`, `{spreadSigned}`, `{spreadPercent}`, `{profit}`, `{profitPerThousand}`, `{threshold}`, and `{checkedAt}`.
+
+Price-move baselines and cooldowns live in memory per server instance, like the arbitrage de-duplication, so a cold start records a fresh baseline instead of alerting on the first price it sees. Keep the dashboard open (it checks every 30 seconds) or schedule the check endpoint for continuous coverage; a scheduled check that lands on a cold instance starts from a new baseline.
 
 ## Deploy to Vercel
 
@@ -46,7 +98,7 @@ Import this repository into Vercel and keep the detected **Next.js** framework a
 - The ABA filter applies to both sides in USD and KHR. There is no USD price band.
 - The dashboard has an editable merchant blocklist with an on/off mode, and **every offer card on all four exchanges carries a block button** (buy side and sell side alike): one click hides that merchant on every exchange, in both fiat markets, and turns block mode on. With block mode off, blocked merchants stay visible and the same button unblocks them.
 - A block stores the advertiser's **exchange merchant ID together with its name**, so a rename cannot undo it, and names match ignoring case, spaces and punctuation: blocking `KingXchanger001` also hides `King-Xchanger.001` on Binance and `king xchanger 001` on OKX. IDs only ever hide on their own exchange, which keeps unrelated advertisers with a similar ID visible. Ads whose name is the anonymous `P2P merchant` placeholder are never blocked by name (that would hide the whole market) — their card blocks by merchant ID instead. The list starts with `KingXchanger001` and `Localcambodiapayeer` blocked.
-- Blocked merchants are removed **before ranking** (the loader keeps paging to find an eligible replacement), so a side that empties out says how many ads its blocklist hid instead of claiming the exchange has no ABA ads. Arbitrage spreads and Telegram alerts are computed on the filtered list, so a blocked merchant can never trigger an alert.
+- Blocked merchants are removed **before ranking** (the loader keeps paging to find an eligible replacement), so a side that empties out says how many ads its blocklist hid instead of claiming the exchange has no ABA ads. Arbitrage spreads and Telegram alerts — including the price-move alerts — are computed on the filtered list, so a blocked merchant can never trigger an alert.
 - The blocklist is saved in the current browser: `localStorage` for the dashboard, and the `p2p_radar_blocklist` cookie, which goes out with every refresh so the server filters the same merchants it is showing. The cookie is written by the page and is therefore not HttpOnly; it holds nothing but merchant names and advertiser IDs. `lib/blocklist.ts` reads it for the API routes, so the standalone alert check uses the dashboard's own list — a cron scheduler sends no cookie and falls back to the defaults. Add up to 50 entries; each keeps up to 8 exchange ID anchors.
 - The quotes API accepts a blocklist three ways, in this order of precedence: the request (`blocklist: { enabled, merchants: [{ name, ids: ["binance:123"] }] }`, or the older `blockedMerchants: ["name"]` list / `?blocked=<json>`), then the cookie, then `DEFAULT_BLOCKED_MERCHANTS`. The response echoes what was applied in `blocklist`, and `/api/alerts/check` reports `blocklist.source` as `cookie` or `default`.
 - Results are ranked by price for the selected side, with one ad per merchant. The initial view shows two offers per side; show-more reveals up to 20 offers per side as provided by the exchange.

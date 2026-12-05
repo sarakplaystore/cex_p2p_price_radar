@@ -113,6 +113,7 @@ test("alert config defaults to the 0.1% example and reads Telegram env vars", ()
 const TEST_CONFIG: ArbitrageAlertConfig = {
   minSpreadPercent: 0.1,
   cooldownSeconds: 900,
+  messageTemplate: null,
   botToken: "test-token",
   chatId: "42",
 };
