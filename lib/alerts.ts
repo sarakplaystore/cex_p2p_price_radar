@@ -1,3 +1,4 @@
+import { parseMessageTemplate, renderAlertTemplate } from "./alert-template";
 import {
   EXCHANGES,
   findArbitrageOpportunities,
@@ -6,13 +7,19 @@ import {
   type FiatCurrency,
 } from "./p2p";
 
-export interface ArbitrageAlertConfig {
+/** Telegram delivery details, shared by every alert type. */
+export interface TelegramConfig {
+  botToken: string | null;
+  chatId: string | null;
+}
+
+export interface ArbitrageAlertConfig extends TelegramConfig {
   /** Minimum same-exchange spread, in percent of the buy price. Default 0.1 ($1.000 -> $1.001). */
   minSpreadPercent: number;
   /** How long a continuing opportunity stays quiet before it is re-alerted. Default 15 minutes. */
   cooldownSeconds: number;
-  botToken: string | null;
-  chatId: string | null;
+  /** Custom ARBITRAGE_MESSAGE_TEMPLATE text, or null for the built-in message. */
+  messageTemplate: string | null;
 }
 
 function parsePositiveEnv(value: string | undefined, fallback: number): number {
@@ -27,6 +34,7 @@ export function getArbitrageAlertConfig(env: NodeJS.ProcessEnv = process.env): A
     cooldownSeconds: parsePositiveEnv(env.ARBITRAGE_ALERT_COOLDOWN_SECONDS, 15 * 60),
     botToken: env.TELEGRAM_BOT_TOKEN?.trim() || null,
     chatId: env.TELEGRAM_CHAT_ID?.trim() || null,
+    messageTemplate: parseMessageTemplate(env.ARBITRAGE_MESSAGE_TEMPLATE),
   };
 }
 
@@ -34,8 +42,19 @@ export function exchangeName(id: ArbitrageOpportunity["exchange"]): string {
   return EXCHANGES.find((exchange) => exchange.id === id)?.name ?? id;
 }
 
-function formatPrice(value: number, fiat: FiatCurrency): string {
+/** USD prices carry four decimals; KHR prices are whole riel with separators. */
+export function formatPrice(value: number, fiat: FiatCurrency): string {
   return fiat === "USD" ? value.toFixed(4) : Math.round(value).toLocaleString("en-US");
+}
+
+/** Signed price change, e.g. "+0.0010" or "-1,200". */
+export function formatSignedPrice(value: number, fiat: FiatCurrency): string {
+  return `${value > 0 ? "+" : ""}${formatPrice(value, fiat)}`;
+}
+
+/** Signed percentage change, e.g. "+0.100%". */
+export function formatSignedPercent(value: number): string {
+  return `${value > 0 ? "+" : ""}${value.toFixed(3)}%`;
 }
 
 /** e.g. "$2.99 per $1,000 traded" (USD) or "1,234 KHR per 1,000 KHR traded" (KHR). */
@@ -46,12 +65,55 @@ function formatProfitPerThousand(opportunity: ArbitrageOpportunity): string {
     : `${Math.round(profitPerThousand).toLocaleString("en-US")} KHR per 1,000 KHR traded`;
 }
 
-/** Plain-text Telegram message (no parse mode, so merchant names need no escaping). */
+/** Placeholders available inside ARBITRAGE_MESSAGE_TEMPLATE. */
+export function arbitrageTemplateVars(
+  opportunity: ArbitrageOpportunity,
+  minSpreadPercent: number,
+  checkedAt: Date,
+): Record<string, string> {
+  const { fiat } = opportunity;
+  return {
+    exchange: exchangeName(opportunity.exchange),
+    exchangeId: opportunity.exchange,
+    asset: "USDT",
+    fiat,
+    pair: `USDT/${fiat}`,
+    buyPrice: formatPrice(opportunity.buyPrice, fiat),
+    sellPrice: formatPrice(opportunity.sellPrice, fiat),
+    buyMerchant: opportunity.buyMerchant,
+    sellMerchant: opportunity.sellMerchant,
+    spread: formatPrice(opportunity.spread, fiat),
+    spreadSigned: formatSignedPrice(opportunity.spread, fiat),
+    spreadPercent: `${opportunity.spreadPercent.toFixed(3)}%`,
+    profit: fiat === "USD"
+      ? `$${opportunity.profitPerThousand.toFixed(2)}`
+      : `${Math.round(opportunity.profitPerThousand).toLocaleString("en-US")} KHR`,
+    profitPerThousand: formatProfitPerThousand(opportunity),
+    threshold: `${minSpreadPercent}%`,
+    checkedAt: checkedAt.toISOString(),
+  };
+}
+
+/**
+ * Plain-text Telegram message (no parse mode, so merchant names need no
+ * escaping). With `template` set, each opportunity renders that template
+ * instead of the built-in block, and the threshold/time footer is left out so
+ * the operator controls the whole message.
+ */
 export function formatArbitrageAlert(
   opportunities: readonly ArbitrageOpportunity[],
   minSpreadPercent: number,
   checkedAt: Date,
+  template?: string | null,
 ): string {
+  if (template) {
+    return opportunities
+      .map((opportunity) =>
+        renderAlertTemplate(template, arbitrageTemplateVars(opportunity, minSpreadPercent, checkedAt)),
+      )
+      .join("\n\n");
+  }
+
   const lines = [
     "🚨 P2P arbitrage opportunity",
     "",
@@ -78,7 +140,7 @@ export function formatArbitrageAlert(
 const TELEGRAM_TIMEOUT_MS = 5_000;
 
 export async function sendTelegramMessage(
-  config: ArbitrageAlertConfig,
+  config: TelegramConfig,
   text: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
@@ -164,7 +226,7 @@ export async function notifyArbitrageOpportunities(
   if (due.length && telegramConfigured) {
     sent = await sendTelegramMessage(
       config,
-      formatArbitrageAlert(due, config.minSpreadPercent, now),
+      formatArbitrageAlert(due, config.minSpreadPercent, now, config.messageTemplate),
       options.fetchFn,
     );
     if (sent) {

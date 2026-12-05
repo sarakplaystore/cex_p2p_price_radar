@@ -1,5 +1,6 @@
 import { NextResponse, after } from "next/server";
 import { getArbitrageAlertConfig, notifyArbitrageOpportunities } from "@/lib/alerts";
+import { getPriceMoveAlertConfig, notifyPriceMovements } from "@/lib/price-alerts";
 import { readBlocklistSettings, readMerchantBlocklistCookie, type MerchantBlocklistSettings } from "@/lib/blocklist";
 import { loadSideQuote } from "@/lib/exchanges";
 import {
@@ -69,6 +70,7 @@ async function createQuotesResponse(requestedFiatValue: unknown, blocklist: Merc
   const fiat = requestedFiat as FiatCurrency;
   const blockedMerchants = blocklist.enabled ? blocklist.merchants : [];
   const alertConfig = getArbitrageAlertConfig();
+  const priceMoveConfig = getPriceMoveAlertConfig();
   const exchangeQuotes: ExchangeQuote[] = await Promise.all(
     EXCHANGES.map(async ({ id }) => {
       const [buy, sell] = await Promise.all([
@@ -96,10 +98,16 @@ async function createQuotesResponse(requestedFiatValue: unknown, blocklist: Merc
     blocklist: { enabled: blocklist.enabled, merchants: blockedMerchants },
   };
 
-  // Alert as soon as an opportunity is seen on a refresh, without delaying
-  // the dashboard response. notify* never throws.
-  const notify = () =>
-    notifyArbitrageOpportunities(exchangeQuotes, fiat, { config: alertConfig }).catch(() => undefined);
+  // Alert as soon as an opportunity or a price move is seen on a refresh,
+  // without delaying the dashboard response. notify* never throws.
+  const notify = async () => {
+    await Promise.all([
+      notifyArbitrageOpportunities(exchangeQuotes, fiat, { config: alertConfig }).catch(() => undefined),
+      priceMoveConfig.enabled
+        ? notifyPriceMovements(exchangeQuotes, fiat, { config: priceMoveConfig }).catch(() => undefined)
+        : undefined,
+    ]);
+  };
   try {
     after(notify);
   } catch {

@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { getArbitrageAlertConfig, notifyArbitrageOpportunities } from "@/lib/alerts";
+import {
+  describePriceMoveAlertConfig,
+  getPriceMoveAlertConfig,
+  notifyPriceMovements,
+} from "@/lib/price-alerts";
 import { readMerchantBlocklistCookie, type MerchantBlocklistSettings } from "@/lib/blocklist";
 import { loadSideQuote } from "@/lib/exchanges";
 import {
@@ -25,11 +30,12 @@ function blockedMerchantSummary(merchant: BlockedMerchant): string {
 }
 
 /**
- * Standalone arbitrage check for external schedulers (e.g. a free
- * cron-job.org job every minute), so alerts fire even when the dashboard is
- * closed. When ALERTS_CHECK_SECRET is set, callers must pass it as
- * ?secret=... or the x-alerts-secret header. ?force=1 bypasses the
- * re-alert cooldown (for manual tests).
+ * Standalone alert check for external schedulers (e.g. a free cron-job.org job
+ * every minute), so alerts fire even when the dashboard is closed. It sends
+ * both kinds of alert — arbitrage opportunities and plain price moves. When
+ * ALERTS_CHECK_SECRET is set, callers must pass it as ?secret=... or the
+ * x-alerts-secret header. ?force=1 bypasses the re-alert cooldowns (for manual
+ * tests); price moves still need a baseline from an earlier check.
  *
  * Alerts honour the merchant blocklist: a browser request carries the saved
  * blocklist cookie, so it checks exactly what the dashboard shows; a scheduler
@@ -55,6 +61,7 @@ async function handle(request: Request) {
   const fiats = requestedFiat ? [requestedFiat as FiatCurrency] : FIATS;
   const force = searchParams.get("force") === "1";
   const config = getArbitrageAlertConfig();
+  const priceMoveConfig = getPriceMoveAlertConfig();
 
   const cookieBlocklist = readMerchantBlocklistCookie(request.headers.get("cookie"));
   const blocklist: MerchantBlocklistSettings = cookieBlocklist ?? {
@@ -75,11 +82,17 @@ async function handle(request: Request) {
       }),
     );
     const result = await notifyArbitrageOpportunities(exchanges, fiat, { config, force });
+    const priceMoves = await notifyPriceMovements(exchanges, fiat, { config: priceMoveConfig, force });
     results.push({
       fiat,
       opportunities: result.opportunities,
       alerted: result.due.length,
       sent: result.sent,
+      priceMoves: {
+        movements: priceMoves.movements,
+        alerted: priceMoves.due.length,
+        sent: priceMoves.sent,
+      },
     });
   }
 
@@ -89,6 +102,7 @@ async function handle(request: Request) {
       minSpreadPercent: config.minSpreadPercent,
       cooldownSeconds: config.cooldownSeconds,
       telegramConfigured: config.botToken !== null && config.chatId !== null,
+      priceMoveAlerts: describePriceMoveAlertConfig(priceMoveConfig),
       blocklist: {
         source: cookieBlocklist ? "cookie" : "default",
         enabled: blocklist.enabled,
