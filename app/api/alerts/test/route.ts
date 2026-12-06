@@ -10,7 +10,8 @@ import {
 import {
   formatPriceMoveAlert,
   getPriceMoveAlertConfig,
-  type PriceMovement,
+  sampleMarketSnapshot,
+  samplePriceMovement,
 } from "@/lib/price-alerts";
 
 export const dynamic = "force-dynamic";
@@ -25,22 +26,6 @@ function clientKey(request: Request): string {
     request.headers.get("x-real-ip") ||
     "unknown"
   );
-}
-
-/** A plausible move, so the test shows exactly what a real alert looks like. */
-function sampleMovement(): PriceMovement {
-  return {
-    exchange: "okx",
-    fiat: "USD",
-    side: "buy",
-    price: 1.001,
-    previousPrice: 1,
-    change: 0.001,
-    changePercent: 0.1,
-    direction: "up",
-    merchant: "Sample Merchant",
-    merchantId: "123456789",
-  };
 }
 
 function errorResponse(message: string, status: number, extra: Record<string, unknown> = {}) {
@@ -115,10 +100,12 @@ export async function POST(request: Request) {
   const text = [
     "✅ P2P Radar test alert — this is what a real price-move alert looks like:",
     "",
-    formatPriceMoveAlert([sampleMovement()], now, {
+    formatPriceMoveAlert([samplePriceMovement("USD")], now, {
       template: config.messageTemplate,
       minMovePercent: config.minMovePercent,
       minMoveAbsolute: config.minMoveAbsolute,
+      // Every exchange's buy/sell price, so per-exchange placeholders render.
+      snapshot: sampleMarketSnapshot("USD"),
     }),
   ].join("\n");
 

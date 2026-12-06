@@ -1,10 +1,13 @@
 import { parseMessageTemplate, renderAlertTemplate } from "./alert-template";
 import {
   EXCHANGES,
+  bestSideOffer,
   findArbitrageOpportunities,
   type ArbitrageOpportunity,
+  type ExchangeId,
   type ExchangeQuote,
   type FiatCurrency,
+  type P2PSide,
 } from "./p2p";
 
 /** Telegram delivery details, shared by every alert type. */
@@ -65,14 +68,194 @@ function formatProfitPerThousand(opportunity: ArbitrageOpportunity): string {
     : `${Math.round(profitPerThousand).toLocaleString("en-US")} KHR per 1,000 KHR traded`;
 }
 
+/** One exchange's best bid/ask for the market snapshot used by templates. */
+export interface ExchangePriceSnapshot {
+  exchange: ExchangeId;
+  /** Best price to buy USDT from this exchange, or null when its feed is down. */
+  buy: number | null;
+  /** Best price to sell USDT to this exchange, or null when its feed is down. */
+  sell: number | null;
+}
+
+/**
+ * Every exchange's best prices at the moment an alert was rendered, so a
+ * custom message can quote the whole market, not just the exchange that moved.
+ */
+export interface MarketSnapshot {
+  fiat: FiatCurrency;
+  /** All four exchanges, in feed order, with nulls for unavailable sides. */
+  exchanges: ExchangePriceSnapshot[];
+  bestBuy: { exchange: ExchangeId; price: number; merchant: string } | null;
+  bestSell: { exchange: ExchangeId; price: number; merchant: string } | null;
+}
+
+export function buildMarketSnapshot(
+  exchanges: readonly ExchangeQuote[],
+  fiat: FiatCurrency,
+): MarketSnapshot {
+  const rows: ExchangePriceSnapshot[] = [];
+  let bestBuy: MarketSnapshot["bestBuy"] = null;
+  let bestSell: MarketSnapshot["bestSell"] = null;
+
+  // Feed order, always one row per exchange, so a down feed shows as "—"
+  // rather than shifting the other prices around in the message.
+  for (const { id } of EXCHANGES) {
+    const quote = exchanges.find((item) => item.id === id);
+    const buyOffer = quote ? bestSideOffer(quote, "buy") : null;
+    const sellOffer = quote ? bestSideOffer(quote, "sell") : null;
+    rows.push({
+      exchange: id,
+      buy: buyOffer?.price ?? null,
+      sell: sellOffer?.price ?? null,
+    });
+    if (buyOffer && (!bestBuy || buyOffer.price < bestBuy.price)) {
+      bestBuy = { exchange: id, price: buyOffer.price, merchant: buyOffer.merchantName };
+    }
+    if (sellOffer && (!bestSell || sellOffer.price > bestSell.price)) {
+      bestSell = { exchange: id, price: sellOffer.price, merchant: sellOffer.merchantName };
+    }
+  }
+
+  return { fiat, exchanges: rows, bestBuy, bestSell };
+}
+
+function snapshotPrice(value: number | null, fiat: FiatCurrency): string {
+  return value === null ? "—" : formatPrice(value, fiat);
+}
+
+/**
+ * Placeholders for every exchange's buy and sell price, plus whole-market
+ * summaries. Registered under both `{okxBuy}` and `{okx_buy}` spellings.
+ */
+export function marketSnapshotTemplateVars(snapshot: MarketSnapshot): Record<string, string> {
+  const { fiat } = snapshot;
+  const nameWidth = Math.max(
+    ...snapshot.exchanges.map((row) => exchangeName(row.exchange).length),
+    1,
+  );
+  const allPrices = snapshot.exchanges
+    .map(
+      (row) =>
+        `${exchangeName(row.exchange).padEnd(nameWidth, " ")}  buy ${snapshotPrice(row.buy, fiat)} · sell ${snapshotPrice(row.sell, fiat)}`,
+    )
+    .join("\n");
+  const sidePrices = (side: "buy" | "sell") =>
+    snapshot.exchanges
+      .map((row) => `${exchangeName(row.exchange)} ${snapshotPrice(row[side], fiat)}`)
+      .join(" · ");
+
+  const vars: Record<string, string> = {
+    fiat,
+    pair: `USDT/${fiat}`,
+    allPrices,
+    prices: allPrices,
+    buyPrices: sidePrices("buy"),
+    sellPrices: sidePrices("sell"),
+    bestBuy: snapshot.bestBuy ? formatPrice(snapshot.bestBuy.price, fiat) : "—",
+    bestBuyExchange: snapshot.bestBuy ? exchangeName(snapshot.bestBuy.exchange) : "—",
+    bestBuyMerchant: snapshot.bestBuy?.merchant ?? "—",
+    bestBuyLine: snapshot.bestBuy
+      ? `${formatPrice(snapshot.bestBuy.price, fiat)} on ${exchangeName(snapshot.bestBuy.exchange)} from ${snapshot.bestBuy.merchant}`
+      : "—",
+    bestSell: snapshot.bestSell ? formatPrice(snapshot.bestSell.price, fiat) : "—",
+    bestSellExchange: snapshot.bestSell ? exchangeName(snapshot.bestSell.exchange) : "—",
+    bestSellMerchant: snapshot.bestSell?.merchant ?? "—",
+    bestSellLine: snapshot.bestSell
+      ? `${formatPrice(snapshot.bestSell.price, fiat)} on ${exchangeName(snapshot.bestSell.exchange)} to ${snapshot.bestSell.merchant}`
+      : "—",
+  };
+
+  for (const row of snapshot.exchanges) {
+    const buy = snapshotPrice(row.buy, fiat);
+    const sell = snapshotPrice(row.sell, fiat);
+    const id = row.exchange;
+    vars[`${id}Buy`] = buy;
+    vars[`${id}Sell`] = sell;
+    vars[`${id}_buy`] = buy;
+    vars[`${id}_sell`] = sell;
+  }
+
+  return vars;
+}
+
+/**
+ * Representative prices for the panel preview and the test message, so the
+ * per-exchange placeholders render even before the first live refresh.
+ */
+export function sampleMarketSnapshot(fiat: FiatCurrency): MarketSnapshot {
+  const usd = {
+    binance: { buy: 1.009, sell: 1.011 },
+    okx: { buy: 1.001, sell: 1.003 },
+    bybit: { buy: 1.01, sell: 1.012 },
+    bitget: { buy: 1.008, sell: 1.013 },
+  };
+  const khr = {
+    binance: { buy: 4_030, sell: 4_050 },
+    okx: { buy: 4_010, sell: 4_020 },
+    bybit: { buy: 4_040, sell: 4_060 },
+    bitget: { buy: 4_025, sell: 4_055 },
+  };
+  const prices = fiat === "USD" ? usd : khr;
+  return buildMarketSnapshot(
+    EXCHANGES.map(({ id }) => ({
+      id,
+      buy: {
+        status: "live",
+        offers: [
+          {
+            id: `${id}-buy-sample`,
+            exchange: id,
+            side: "buy",
+            merchantId: null,
+            merchantName: "Sample Merchant",
+            price: prices[id].buy,
+            fiat,
+            paymentMethods: ["ABA Bank"],
+            minFiat: null,
+            maxFiat: null,
+            availableUsdt: null,
+            tradeCount: null,
+            completionRate: null,
+            verified: false,
+          },
+        ],
+      },
+      sell: {
+        status: "live",
+        offers: [
+          {
+            id: `${id}-sell-sample`,
+            exchange: id,
+            side: "sell",
+            merchantId: null,
+            merchantName: "Sample Merchant",
+            price: prices[id].sell,
+            fiat,
+            paymentMethods: ["ABA Bank"],
+            minFiat: null,
+            maxFiat: null,
+            availableUsdt: null,
+            tradeCount: null,
+            completionRate: null,
+            verified: false,
+          },
+        ],
+      },
+    })) as ExchangeQuote[],
+    fiat,
+  );
+}
+
 /** Placeholders available inside ARBITRAGE_MESSAGE_TEMPLATE. */
 export function arbitrageTemplateVars(
   opportunity: ArbitrageOpportunity,
   minSpreadPercent: number,
   checkedAt: Date,
+  snapshot?: MarketSnapshot | null,
 ): Record<string, string> {
   const { fiat } = opportunity;
   return {
+    ...(snapshot ? marketSnapshotTemplateVars(snapshot) : {}),
     exchange: exchangeName(opportunity.exchange),
     exchangeId: opportunity.exchange,
     asset: "USDT",
@@ -105,11 +288,15 @@ export function formatArbitrageAlert(
   minSpreadPercent: number,
   checkedAt: Date,
   template?: string | null,
+  snapshot?: MarketSnapshot | null,
 ): string {
   if (template) {
     return opportunities
       .map((opportunity) =>
-        renderAlertTemplate(template, arbitrageTemplateVars(opportunity, minSpreadPercent, checkedAt)),
+        renderAlertTemplate(
+          template,
+          arbitrageTemplateVars(opportunity, minSpreadPercent, checkedAt, snapshot),
+        ),
       )
       .join("\n\n");
   }
@@ -226,7 +413,13 @@ export async function notifyArbitrageOpportunities(
   if (due.length && telegramConfigured) {
     sent = await sendTelegramMessage(
       config,
-      formatArbitrageAlert(due, config.minSpreadPercent, now, config.messageTemplate),
+      formatArbitrageAlert(
+        due,
+        config.minSpreadPercent,
+        now,
+        config.messageTemplate,
+        buildMarketSnapshot(exchanges, fiat),
+      ),
       options.fetchFn,
     );
     if (sent) {

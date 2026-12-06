@@ -54,9 +54,12 @@ import {
   type AlertSettingsIssue,
 } from "@/lib/alert-settings";
 import {
+  buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
   formatPriceMoveAlert,
-  type PriceMovement,
+  sampleMarketSnapshot,
+  samplePriceMovement,
+  type MarketSnapshot,
 } from "@/lib/price-alerts";
 
 const REFRESH_MS = 30_000;
@@ -137,25 +140,15 @@ function alertIssueMessage(issues: readonly AlertSettingsIssue[]): string {
 }
 
 /**
- * A representative move for the live preview and the test message: USD uses
- * the $1.0000 → $1.0010 example, KHR a 4,000 → 4,010 riel move.
+ * Live prices when the dashboard has them (so the preview matches the page),
+ * otherwise a stable sample that still renders the per-exchange placeholders.
  */
-function sampleMovement(fiat: FiatCurrency): PriceMovement {
-  const previousPrice = fiat === "USD" ? 1 : 4_000;
-  const price = fiat === "USD" ? 1.001 : 4_010;
-  const change = price - previousPrice;
-  return {
-    exchange: "okx",
-    fiat,
-    side: "buy",
-    price,
-    previousPrice,
-    change,
-    changePercent: (change / previousPrice) * 100,
-    direction: change > 0 ? "up" : "down",
-    merchant: "Sample Merchant",
-    merchantId: "123456789",
-  };
+function alertPreviewSnapshot(quotes: QuotesPayload | null, fiat: FiatCurrency): MarketSnapshot {
+  if (!quotes || quotes.fiat !== fiat) return sampleMarketSnapshot(fiat);
+  const snapshot = buildMarketSnapshot(quotes.exchanges, fiat);
+  return snapshot.exchanges.some((row) => row.buy !== null || row.sell !== null)
+    ? snapshot
+    : sampleMarketSnapshot(fiat);
 }
 
 /** The v2 payload, or the v1 names-only one, or nothing at all. */
@@ -573,6 +566,7 @@ function AlertSettingsPanel({
   server,
   fiat,
   previewTime,
+  snapshot,
   onChange,
   onSave,
   onReset,
@@ -584,6 +578,7 @@ function AlertSettingsPanel({
   server: QuotesPayload["alerts"] | null;
   fiat: FiatCurrency;
   previewTime: string | null;
+  snapshot: MarketSnapshot;
   onChange: (next: AlertDraft) => void;
   onSave: () => void;
   onReset: () => void;
@@ -594,10 +589,11 @@ function AlertSettingsPanel({
   const serverTelegram = server?.telegramSource === "server";
   const customMessage = draft.messageTemplate.trim().length > 0;
   const preview = previewTime
-    ? formatPriceMoveAlert([sampleMovement(fiat)], new Date(previewTime), {
+    ? formatPriceMoveAlert([samplePriceMovement(fiat)], new Date(previewTime), {
         template: customMessage ? draft.messageTemplate : null,
         minMovePercent: Number.parseFloat(draft.minMovePercent) || 0,
         minMoveAbsolute: Number.parseFloat(draft.minMoveAbsolute) || 0,
+        snapshot,
       })
     : "";
   const tokenValid = draft.botToken.trim() === "" || isValidTelegramBotToken(draft.botToken);
@@ -723,13 +719,27 @@ function AlertSettingsPanel({
           onChange={(event) => update({ messageTemplate: event.target.value })}
         />
         <span className="alert-field-hint">
-          Blank uses the built-in message. Placeholders:{" "}
-          {["{arrow}", "{exchange}", "{pair}", "{previousPrice}", "{price}", "{changePercent}", "{merchant}", "{checkedAt}"].map(
+          Blank uses the built-in message. This move:{" "}
+          {["{arrow}", "{exchange}", "{side}", "{previousPrice}", "{price}", "{changePercent}", "{merchant}", "{checkedAt}"].map(
             (placeholder) => (
               <code key={placeholder}>{placeholder}</code>
             ),
           )}
-          {" "}— unknown ones are left as written.
+        </span>
+        <span className="alert-field-hint">
+          Every exchange, buy then sell:{" "}
+          {["{binanceBuy}", "{binanceSell}", "{okxBuy}", "{okxSell}", "{bybitBuy}", "{bybitSell}", "{bitgetBuy}", "{bitgetSell}"].map(
+            (placeholder) => (
+              <code key={placeholder}>{placeholder}</code>
+            ),
+          )}
+        </span>
+        <span className="alert-field-hint">
+          Whole market:{" "}
+          {["{allPrices}", "{buyPrices}", "{sellPrices}", "{bestBuy}", "{bestSell}"].map((placeholder) => (
+            <code key={placeholder}>{placeholder}</code>
+          ))}
+          {" "}— unknown placeholders are left as written.
         </span>
       </div>
 
@@ -1151,6 +1161,11 @@ export default function HomePage() {
     };
   }, [visibleQuotes]);
 
+  const alertSnapshot = useMemo(
+    () => alertPreviewSnapshot(visibleQuotes, fiat),
+    [visibleQuotes, fiat],
+  );
+
   const spreadDetail = spreadValue !== null && spreadPercent !== null
     ? `${spreadValue >= 0 ? "+" : ""}${formatPrice(spreadValue, fiat)} · ${spreadPercent.toFixed(2)}%`
     : null;
@@ -1260,6 +1275,7 @@ export default function HomePage() {
           server={quotes?.alerts ?? null}
           fiat={fiat}
           previewTime={alertPreviewTime}
+          snapshot={alertSnapshot}
           onChange={changeAlertDraft}
           onSave={saveAlertSettings}
           onReset={resetAlertSettings}

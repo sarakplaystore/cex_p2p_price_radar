@@ -160,6 +160,23 @@ export interface AlertStatusSummary {
   };
 }
 
+/**
+ * The best ad for a side: cheapest when buying USDT, dearest when selling it.
+ * Only live sides with a usable price can produce an offer.
+ */
+export function bestSideOffer(quote: ExchangeQuote, side: P2PSide): P2POffer | null {
+  const sideQuote = side === "buy" ? quote.buy : quote.sell;
+  if (sideQuote.status !== "live") return null;
+  let best: P2POffer | null = null;
+  for (const offer of sideQuote.offers) {
+    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
+    if (best === null || (side === "buy" ? offer.price < best.price : offer.price > best.price)) {
+      best = offer;
+    }
+  }
+  return best;
+}
+
 export interface QuotesPayload {
   asset: "USDT";
   fiat: FiatCurrency;

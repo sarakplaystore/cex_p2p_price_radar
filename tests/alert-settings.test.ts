@@ -191,6 +191,33 @@ test("alerts/test sends one Telegram message with the panel's bot and template",
   assert.equal(payload.text, text);
 });
 
+test("alerts/test renders the per-exchange prices from the sample market", async (t) => {
+  resetAlertTestRateLimit();
+  t.after(resetAlertTestRateLimit);
+
+  const sent: Array<Record<string, unknown>> = [];
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true });
+  });
+
+  const response = await sendTestAlert(
+    jsonRequest({
+      settings: {
+        ...settings({ botToken: BOT_TOKEN, chatId: CHAT_ID }),
+        messageTemplate:
+          "{arrow} {exchange} {side}: {previousPrice}→{price}\nbinance {binanceBuy}/{binanceSell} · bitget {bitgetSell}\nbest {bestBuy} @ {bestBuyExchange} · {allPrices}",
+      },
+    }),
+  );
+  assert.equal(response.status, 200);
+  const text = String(sent[0]?.text);
+  assert.match(text, /📈 OKX buy: 1\.0000→1\.0010/);
+  assert.match(text, /binance 1\.0090\/1\.0110 · bitget 1\.0130/);
+  assert.match(text, /best 1\.0010 @ OKX/);
+  assert.match(text, /Bybit {4}buy 1\.0100 · sell 1\.0120/);
+});
+
 test("alerts/test falls back to the server env and explains missing credentials", async (t) => {
   resetAlertTestRateLimit();
   const previousEnv = { ...process.env };
