@@ -246,6 +246,6 @@ test("alert message names the exchange, both merchants, and the spread", () => {
   assert.match(message, /P2P arbitrage opportunity/);
   assert.match(message, /Buy: {2}1\.0000 USD\/USDT from Buyer/);
   assert.match(message, /Sell: 1\.0010 USD\/USDT to Seller/);
-  assert.match(message, /Spread: \+0\.0010 USD \(\+0\.100%\)/);
-  assert.match(message, /Profit: ≈ \$1\.00 per \$1,000 traded/);
+  assert.match(message, /Spread: \+0\.0010 USD\/USDT/);
+  assert.match(message, /Profit: \+0\.100% \(≈ \$1\.00 per \$1,000 traded\)/);
 });

@@ -830,8 +830,8 @@ function ExchangeCard({
           <span
             className={`arb-pill${arb.opportunity ? "" : " arb-pill-muted"}`}
             title={arb.opportunity
-              ? `Best sell price beats best buy price on this exchange — arbitrage alert threshold reached (≈ ${formatPerThousand(arb.profitPerThousand, fiat)} profit per ${thousandTradedLabel(fiat)}, before fees)`
-              : `Best sell vs best buy spread on this exchange (≈ ${formatPerThousand(arb.profitPerThousand, fiat)} per ${thousandTradedLabel(fiat)}, before fees)`}
+              ? `Best sell price beats best buy price on this exchange — arbitrage alert threshold reached (${arb.spreadPercent.toFixed(3)}% profit, ≈ ${formatPerThousand(arb.profitPerThousand, fiat)} per ${thousandTradedLabel(fiat)}, before fees)`
+              : `Best sell vs best buy spread on this exchange (${arb.spreadPercent.toFixed(3)}% profit, ≈ ${formatPerThousand(arb.profitPerThousand, fiat)} per ${thousandTradedLabel(fiat)}, before fees)`}
           >
             {arb.opportunity ? "ARB " : ""}{arb.spreadPercent >= 0 ? "+" : ""}{arb.spreadPercent.toFixed(2)}% · {formatPerThousand(arb.profitPerThousand, fiat)}/1K
           </span>

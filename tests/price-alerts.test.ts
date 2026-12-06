@@ -339,9 +339,10 @@ test("the arbitrage alert accepts a custom message template too", async (t) => {
   const [opportunity] = findArbitrageOpportunities([quote(1, 1.001)], "USD", 0.1);
   assert.ok(opportunity);
 
-  const template = "{exchange}: {buyPrice} → {sellPrice} {fiat} ({spreadPercent}, {profit})";
+  const template =
+    "{exchange}: {buyPrice} → {sellPrice} {fiat} ({spreadPercent}, {profit}, {profitPercent}, {profitPercentSigned} {profitPercent2})";
   const message = formatArbitrageAlert([opportunity], 0.1, CHECKED_AT, template);
-  assert.equal(message, "OKX: 1.0000 → 1.0010 USD (0.100%, $1.00)");
+  assert.equal(message, "OKX: 1.0000 → 1.0010 USD (0.100%, $1.00, 0.100%, +0.100% 0.10%)");
 
   const sent: Array<Record<string, unknown>> = [];
   const config: ArbitrageAlertConfig = {
@@ -360,7 +361,10 @@ test("the arbitrage alert accepts a custom message template too", async (t) => {
     },
   });
   assert.equal(sent.length, 1);
-  assert.equal(String(sent[0]?.text), "OKX: 1.0000 → 1.0010 USD (0.100%, $1.00)");
+  assert.equal(
+    String(sent[0]?.text),
+    "OKX: 1.0000 → 1.0010 USD (0.100%, $1.00, 0.100%, +0.100% 0.10%)",
+  );
 });
 
 test("arbitrage templates can quote every exchange's prices too", () => {
