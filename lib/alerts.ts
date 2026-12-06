@@ -272,6 +272,10 @@ export function arbitrageTemplateVars(
       ? `$${opportunity.profitPerThousand.toFixed(2)}`
       : `${Math.round(opportunity.profitPerThousand).toLocaleString("en-US")} KHR`,
     profitPerThousand: formatProfitPerThousand(opportunity),
+    /** Profit as a percentage of the buy price, e.g. "0.100%" — the same number the threshold uses. */
+    profitPercent: `${opportunity.spreadPercent.toFixed(3)}%`,
+    profitPercentSigned: formatSignedPercent(opportunity.spreadPercent),
+    profitPercent2: `${opportunity.spreadPercent.toFixed(2)}%`,
     threshold: `${minSpreadPercent}%`,
     checkedAt: checkedAt.toISOString(),
   };
@@ -311,8 +315,8 @@ export function formatArbitrageAlert(
       `${exchangeName(opportunity.exchange)} — USDT/${fiat}`,
       `Buy:  ${formatPrice(opportunity.buyPrice, fiat)} ${fiat}/USDT from ${opportunity.buyMerchant}`,
       `Sell: ${formatPrice(opportunity.sellPrice, fiat)} ${fiat}/USDT to ${opportunity.sellMerchant}`,
-      `Spread: +${formatPrice(opportunity.spread, fiat)} ${fiat} (+${opportunity.spreadPercent.toFixed(3)}%)`,
-      `Profit: ≈ ${formatProfitPerThousand(opportunity)}`,
+      `Spread: +${formatPrice(opportunity.spread, fiat)} ${fiat}/USDT`,
+      `Profit: ${formatSignedPercent(opportunity.spreadPercent)} (≈ ${formatProfitPerThousand(opportunity)})`,
       "",
     );
   }

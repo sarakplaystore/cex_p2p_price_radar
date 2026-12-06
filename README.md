@@ -18,7 +18,7 @@ npm run build
 
 ## Arbitrage Telegram alerts
 
-When the best **sell** price on an exchange beats the best **buy** price on the *same* exchange by at least **0.1%** (for example OKX buy $1.000 → sell $1.001), the dashboard sends a Telegram alert naming the exchange, both merchants, and the spread. Every exchange card shows its own best buy/sell spread and the estimated profit **per $1,000 traded** at those prices (buy $1.000 → sell $1.001 = **+$1.00 per $1,000**, before fees; the KHR market shows KHR per 1,000 KHR) — muted grey normally, turning into the gold `ARB` badge when the alert threshold is reached. The dashboard's buy/sell spread summary and the Telegram alert include the same per-$1,000 figure. Alerts are checked on every dashboard refresh (every 30 seconds) and via the standalone check endpoint below. A continuing opportunity re-alerts at most once per cooldown (default 15 minutes); if it closes and reappears, it alerts again immediately.
+When the best **sell** price on an exchange beats the best **buy** price on the *same* exchange by at least **0.1%** (for example OKX buy $1.000 → sell $1.001), the dashboard sends a Telegram alert naming the exchange, both merchants, the spread, and the **profit in percent** (`Profit: +0.100% (≈ $1.00 per $1,000 traded)`). The same percentage drives the card badge (`ARB +0.10%`) and the alert threshold. Every exchange card shows its own best buy/sell spread and the estimated profit **per $1,000 traded** at those prices (buy $1.000 → sell $1.001 = **+$1.00 per $1,000**, before fees; the KHR market shows KHR per 1,000 KHR) — muted grey normally, turning into the gold `ARB` badge when the alert threshold is reached. The dashboard's buy/sell spread summary and the Telegram alert include the same per-$1,000 figure. Alerts are checked on every dashboard refresh (every 30 seconds) and via the standalone check endpoint below. A continuing opportunity re-alerts at most once per cooldown (default 15 minutes); if it closes and reappears, it alerts again immediately.
 
 Setup (no alert is sent until these are set):
 
@@ -119,7 +119,25 @@ Bybit    buy 1.0100 · sell 1.0120
 Bitget   buy 1.0080 · sell 1.0130
 ```
 
-`ARBITRAGE_MESSAGE_TEMPLATE` accepts `{exchange}`, `{exchangeId}`, `{asset}`, `{fiat}`, `{pair}`, `{buyPrice}`, `{sellPrice}`, `{buyMerchant}`, `{sellMerchant}`, `{spread}`, `{spreadSigned}`, `{spreadPercent}`, `{profit}`, `{profitPerThousand}`, `{threshold}`, `{checkedAt}`, and every market-wide placeholder above (the per-exchange prices, `{allPrices}`, `{buyPrices}`, `{sellPrices}`, `{bestBuy}`/`{bestSell}` and their exchange/merchant companions).
+`ARBITRAGE_MESSAGE_TEMPLATE` accepts `{exchange}`, `{exchangeId}`, `{asset}`, `{fiat}`, `{pair}`, `{buyPrice}`, `{sellPrice}`, `{buyMerchant}`, `{sellMerchant}`, `{spread}`, `{spreadSigned}`, `{spreadPercent}`, `{profit}`, `{profitPerThousand}`, `{profitPercent}`, `{profitPercentSigned}`, `{profitPercent2}`, `{threshold}`, `{checkedAt}`, and every market-wide placeholder above (the per-exchange prices, `{allPrices}`, `{buyPrices}`, `{sellPrices}`, `{bestBuy}`/`{bestSell}` and their exchange/merchant companions).
+
+The profit percentage is the spread as a share of the buy price — the same number `ARBITRAGE_MIN_SPREAD_PERCENT` compares against, fees excluded:
+
+| Placeholder | Example |
+| --- | --- |
+| `{profitPercent}` | `0.100%` |
+| `{profitPercentSigned}` | `+0.100%` |
+| `{profitPercent2}` | `0.10%` (two decimals, for tight message layouts) |
+| `{profit}` | `$1.00` (USD) / `1,000 KHR` — money per 1,000 USDT traded |
+| `{profitPerThousand}` | `$1.00 per $1,000 traded` |
+
+The built-in message quotes both figures: `Profit: +0.100% (≈ $1.00 per $1,000 traded)`.
+
+Example template that leads with the profit percentage:
+
+```text
+ARBITRAGE_MESSAGE_TEMPLATE=🚨 {exchange} USDT/{fiat}: {profitPercentSigned} profit\nBuy {buyPrice} from {buyMerchant} → sell {sellPrice} to {sellMerchant}\n≈ {profitPerThousand}
+```
 
 Price-move baselines and cooldowns live in memory per server instance, like the arbitrage de-duplication, so a cold start records a fresh baseline instead of alerting on the first price it sees. Keep the dashboard open (it checks every 30 seconds) or schedule the check endpoint for continuous coverage; a scheduled check that lands on a cold instance starts from a new baseline.
 
