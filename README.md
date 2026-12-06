@@ -50,7 +50,19 @@ Price: 1.0000 → 1.0010 USD/USDT (+0.100%)
 Merchant: Buyer
 ```
 
-Setup only needs the same `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` as the arbitrage alerts. Optional environment variables:
+### Set it up in the dashboard
+
+The **Telegram alerts** panel on the dashboard configures the whole alert channel without a redeploy:
+
+- **Bot token / chat ID** — paste a BotFather token and the chat id (send the bot `/start` once). Leave both blank to keep using the server's `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
+- **Price moves on/off**, **minimum move %**, **minimum move in fiat per USDT**, and **cooldown seconds** — the same knobs as the env vars below.
+- **Custom message** — the same template syntax, with a live preview underneath.
+- **Send test message** — sends one Telegram message immediately so you can confirm the bot works before waiting for a real move.
+- **Save settings** stores the panel in this browser's `localStorage` and sends it with every refresh; **Use server settings** removes it again.
+
+Those settings are per browser: they are never stored on the server, they are only sent to this app (which uses the token solely to call Telegram's `sendMessage`), and the scheduled `/api/alerts/check` job keeps using the environment configuration. Anyone with access to that browser profile can read a token saved there — use "Use server settings" on shared machines.
+
+Setup can also be done entirely with environment variables; both work, and the panel wins for the browser that saved it. Optional environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -62,6 +74,8 @@ Setup only needs the same `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` as the arbit
 | `ARBITRAGE_MESSAGE_TEMPLATE` | built-in text | Your own arbitrage message, using the same placeholders. |
 
 Moves below the thresholds are not forgotten: the baseline stays at the last alerted price, so several tiny drifts add up and alert once they cross the threshold. An exchange side that is temporarily unavailable keeps its old baseline instead of resetting it.
+
+`POST /api/alerts/test` backs the panel's **Send test message** button; it accepts `{ "settings": { … } }` (the same fields as `alerts` in `/api/quotes`) and returns the rendered message. Requests without their own credentials use the server's bot once the operator has set `ALERTS_CHECK_SECRET` (or `ALERTS_TEST_SECRET`), pass it as `?secret=…` or the `x-alerts-secret` header. Sends are rate-limited to 5 per 30 seconds per client and 20 per 5 minutes per server instance.
 
 ### Custom messages
 
@@ -100,6 +114,7 @@ Import this repository into Vercel and keep the detected **Next.js** framework a
 - A block stores the advertiser's **exchange merchant ID together with its name**, so a rename cannot undo it, and names match ignoring case, spaces and punctuation: blocking `KingXchanger001` also hides `King-Xchanger.001` on Binance and `king xchanger 001` on OKX. IDs only ever hide on their own exchange, which keeps unrelated advertisers with a similar ID visible. Ads whose name is the anonymous `P2P merchant` placeholder are never blocked by name (that would hide the whole market) — their card blocks by merchant ID instead. The list starts with `KingXchanger001` and `Localcambodiapayeer` blocked.
 - Blocked merchants are removed **before ranking** (the loader keeps paging to find an eligible replacement), so a side that empties out says how many ads its blocklist hid instead of claiming the exchange has no ABA ads. Arbitrage spreads and Telegram alerts — including the price-move alerts — are computed on the filtered list, so a blocked merchant can never trigger an alert.
 - The blocklist is saved in the current browser: `localStorage` for the dashboard, and the `p2p_radar_blocklist` cookie, which goes out with every refresh so the server filters the same merchants it is showing. The cookie is written by the page and is therefore not HttpOnly; it holds nothing but merchant names and advertiser IDs. `lib/blocklist.ts` reads it for the API routes, so the standalone alert check uses the dashboard's own list — a cron scheduler sends no cookie and falls back to the defaults. Add up to 50 entries; each keeps up to 8 exchange ID anchors.
+- The dashboard's Telegram panel sends its saved settings as `alerts` in the `/api/quotes` request body (`{ enabled, botToken, chatId, minMovePercent, minMoveAbsolute, cooldownSeconds, messageTemplate }`). The response reports the applied configuration in `alerts` (`telegramSource` is `browser`, `server`, or `none`) and never echoes the token. Invalid credentials are dropped and fall back to the server pair, so a half-filled form cannot break the alerts the server already had. Thresholds and the custom message still apply when the credentials were invalid.
 - The quotes API accepts a blocklist three ways, in this order of precedence: the request (`blocklist: { enabled, merchants: [{ name, ids: ["binance:123"] }] }`, or the older `blockedMerchants: ["name"]` list / `?blocked=<json>`), then the cookie, then `DEFAULT_BLOCKED_MERCHANTS`. The response echoes what was applied in `blocklist`, and `/api/alerts/check` reports `blocklist.source` as `cookie` or `default`.
 - Results are ranked by price for the selected side, with one ad per merchant. The initial view shows two offers per side; show-more reveals up to 20 offers per side as provided by the exchange.
 - Sell USDT lists merchants who buy USDT from you. If the first page doesn't contain two distinct ABA buyers, the dashboard checks subsequent pages of the same market (up to five pages of 20 ads). It stops when it finds enough buyers, runs out of listings, or sees a repeated page.

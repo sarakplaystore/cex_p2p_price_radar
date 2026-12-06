@@ -40,6 +40,24 @@ import {
   writeMerchantBlocklistCookie,
   type MerchantBlocklistSettings,
 } from "@/lib/blocklist";
+import {
+  ALERT_SETTINGS_STORAGE_KEY,
+  DEFAULT_ALERT_SETTINGS,
+  MAX_ALERT_MESSAGE_LENGTH,
+  MAX_ALERT_COOLDOWN_SECONDS,
+  MAX_ALERT_MOVE_ABSOLUTE,
+  MAX_ALERT_MOVE_PERCENT,
+  isValidTelegramBotToken,
+  isValidTelegramChatId,
+  normalizeAlertSettings,
+  type AlertSettings,
+  type AlertSettingsIssue,
+} from "@/lib/alert-settings";
+import {
+  DEFAULT_PRICE_MOVE_TEMPLATE,
+  formatPriceMoveAlert,
+  type PriceMovement,
+} from "@/lib/price-alerts";
 
 const REFRESH_MS = 30_000;
 
@@ -50,6 +68,94 @@ const EXCHANGE_NAMES: Partial<Record<ExchangeId, string>> = Object.fromEntries(
 
 function defaultBlocklistSettings(): MerchantBlocklistSettings {
   return { enabled: true, merchants: normalizeBlockedMerchants(DEFAULT_BLOCKED_MERCHANTS) };
+}
+
+/** Text inputs for every field, so a half-typed number never becomes NaN. */
+interface AlertDraft {
+  enabled: boolean;
+  botToken: string;
+  chatId: string;
+  minMovePercent: string;
+  minMoveAbsolute: string;
+  cooldownSeconds: string;
+  messageTemplate: string;
+}
+
+type AlertStatus = {
+  kind: "idle" | "saving" | "saved" | "testing" | "sent" | "error";
+  message?: string;
+};
+
+function settingsToDraft(settings: AlertSettings): AlertDraft {
+  return {
+    enabled: settings.enabled,
+    botToken: settings.botToken,
+    chatId: settings.chatId,
+    minMovePercent: String(settings.minMovePercent),
+    minMoveAbsolute: String(settings.minMoveAbsolute),
+    cooldownSeconds: String(settings.cooldownSeconds),
+    messageTemplate: settings.messageTemplate,
+  };
+}
+
+function draftToRaw(draft: AlertDraft): Record<string, unknown> {
+  return {
+    enabled: draft.enabled,
+    botToken: draft.botToken,
+    chatId: draft.chatId,
+    minMovePercent: draft.minMovePercent,
+    minMoveAbsolute: draft.minMoveAbsolute,
+    cooldownSeconds: draft.cooldownSeconds,
+    messageTemplate: draft.messageTemplate,
+  };
+}
+
+function draftToSettings(draft: AlertDraft): AlertSettings {
+  return normalizeAlertSettings(draftToRaw(draft)).settings;
+}
+
+function readStoredAlertSettings(): AlertSettings | null {
+  try {
+    const raw = window.localStorage.getItem(ALERT_SETTINGS_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return normalizeAlertSettings(parsed).settings;
+  } catch {
+    return null;
+  }
+}
+
+const ALERT_ISSUE_MESSAGES: Record<AlertSettingsIssue, string> = {
+  botToken: "That does not look like a bot token. It looks like 123456789:AA… from @BotFather.",
+  chatId: "Chat ID must be a number (e.g. 123456789 or -1001234567890) or an @channelname.",
+  credentialPair: "Enter both the bot token and the chat ID, or leave both blank to use the server's.",
+  messageTemplate: `The custom message was shortened to ${MAX_ALERT_MESSAGE_LENGTH} characters.`,
+};
+
+function alertIssueMessage(issues: readonly AlertSettingsIssue[]): string {
+  return issues.map((issue) => ALERT_ISSUE_MESSAGES[issue]).join(" ");
+}
+
+/**
+ * A representative move for the live preview and the test message: USD uses
+ * the $1.0000 → $1.0010 example, KHR a 4,000 → 4,010 riel move.
+ */
+function sampleMovement(fiat: FiatCurrency): PriceMovement {
+  const previousPrice = fiat === "USD" ? 1 : 4_000;
+  const price = fiat === "USD" ? 1.001 : 4_010;
+  const change = price - previousPrice;
+  return {
+    exchange: "okx",
+    fiat,
+    side: "buy",
+    price,
+    previousPrice,
+    change,
+    changePercent: (change / previousPrice) * 100,
+    direction: change > 0 ? "up" : "down",
+    merchant: "Sample Merchant",
+    merchantId: "123456789",
+  };
 }
 
 /** The v2 payload, or the v1 names-only one, or nothing at all. */
@@ -460,6 +566,217 @@ function MerchantBlocklistPanel({
   );
 }
 
+function AlertSettingsPanel({
+  draft,
+  saved,
+  status,
+  server,
+  fiat,
+  previewTime,
+  onChange,
+  onSave,
+  onReset,
+  onTest,
+}: {
+  draft: AlertDraft;
+  saved: AlertSettings | null;
+  status: AlertStatus;
+  server: QuotesPayload["alerts"] | null;
+  fiat: FiatCurrency;
+  previewTime: string | null;
+  onChange: (next: AlertDraft) => void;
+  onSave: () => void;
+  onReset: () => void;
+  onTest: () => void;
+}) {
+  const update = (patch: Partial<AlertDraft>) => onChange({ ...draft, ...patch });
+  const usingBrowser = saved !== null;
+  const serverTelegram = server?.telegramSource === "server";
+  const customMessage = draft.messageTemplate.trim().length > 0;
+  const preview = previewTime
+    ? formatPriceMoveAlert([sampleMovement(fiat)], new Date(previewTime), {
+        template: customMessage ? draft.messageTemplate : null,
+        minMovePercent: Number.parseFloat(draft.minMovePercent) || 0,
+        minMoveAbsolute: Number.parseFloat(draft.minMoveAbsolute) || 0,
+      })
+    : "";
+  const tokenValid = draft.botToken.trim() === "" || isValidTelegramBotToken(draft.botToken);
+  const chatValid = draft.chatId.trim() === "" || isValidTelegramChatId(draft.chatId);
+  const pairValid = credentialsPaired(draft);
+
+  return (
+    <section className="alert-settings-panel" id="telegram-alerts" aria-label="Telegram alert settings">
+      <div className="alert-settings-header">
+        <div>
+          <span className="section-kicker">TELEGRAM ALERTS</span>
+          <h2>
+            Bot &amp; alert settings
+            <span
+              className={`alert-settings-chip ${usingBrowser ? "is-browser" : serverTelegram ? "is-server" : "is-off"}`}
+            >
+              {usingBrowser ? "This browser" : serverTelegram ? "Server bot" : "Not configured"}
+            </span>
+          </h2>
+          <p>
+            Alerts are delivered by a Telegram bot. These settings are saved in this browser only and
+            sent with its refreshes — leave the token and chat ID blank to use the server&apos;s
+            {" "}<code>TELEGRAM_BOT_TOKEN</code> / <code>TELEGRAM_CHAT_ID</code>.
+          </p>
+        </div>
+        <button
+          className={`alert-mode-toggle ${draft.enabled ? "is-active" : ""}`}
+          type="button"
+          aria-pressed={draft.enabled}
+          onClick={() => update({ enabled: !draft.enabled })}
+        >
+          <span className="alert-mode-dot" />
+          Price moves {draft.enabled ? "on" : "off"}
+        </button>
+      </div>
+
+      <div className="alert-settings-grid">
+        <div className={`alert-field ${tokenValid ? "" : "is-invalid"}`}>
+          <label htmlFor="alert-bot-token">Bot token</label>
+          <input
+            id="alert-bot-token"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={200}
+            value={draft.botToken}
+            placeholder="123456789:AA…"
+            onChange={(event) => update({ botToken: event.target.value })}
+          />
+          <span className="alert-field-hint">From @BotFather. Blank uses the server token.</span>
+        </div>
+        <div className={`alert-field ${chatValid ? "" : "is-invalid"}`}>
+          <label htmlFor="alert-chat-id">Chat ID</label>
+          <input
+            id="alert-chat-id"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={80}
+            value={draft.chatId}
+            placeholder="123456789"
+            onChange={(event) => update({ chatId: event.target.value })}
+          />
+          <span className="alert-field-hint">Message the bot /start once, then use its chat id.</span>
+        </div>
+      </div>
+      {!pairValid ? (
+        <p className="alert-settings-warning" role="status">
+          Enter both the bot token and the chat ID, or leave both blank to use the server&apos;s bot.
+        </p>
+      ) : null}
+
+      <div className="alert-settings-grid alert-settings-numbers">
+        <div className="alert-field">
+          <label htmlFor="alert-min-percent">Minimum move %</label>
+          <input
+            id="alert-min-percent"
+            type="number"
+            min={0}
+            max={MAX_ALERT_MOVE_PERCENT}
+            step="0.01"
+            value={draft.minMovePercent}
+            onChange={(event) => update({ minMovePercent: event.target.value })}
+          />
+          <span className="alert-field-hint">0 alerts on every change.</span>
+        </div>
+        <div className="alert-field">
+          <label htmlFor="alert-min-absolute">Minimum move {fiat}/USDT</label>
+          <input
+            id="alert-min-absolute"
+            type="number"
+            min={0}
+            max={MAX_ALERT_MOVE_ABSOLUTE}
+            step="0.0001"
+            value={draft.minMoveAbsolute}
+            onChange={(event) => update({ minMoveAbsolute: event.target.value })}
+          />
+          <span className="alert-field-hint">e.g. 0.001 = $0.001.</span>
+        </div>
+        <div className="alert-field">
+          <label htmlFor="alert-cooldown">Cooldown (seconds)</label>
+          <input
+            id="alert-cooldown"
+            type="number"
+            min={0}
+            max={MAX_ALERT_COOLDOWN_SECONDS}
+            step="30"
+            value={draft.cooldownSeconds}
+            onChange={(event) => update({ cooldownSeconds: event.target.value })}
+          />
+          <span className="alert-field-hint">0 alerts on every move.</span>
+        </div>
+      </div>
+
+      <div className="alert-field">
+        <label htmlFor="alert-template">Custom message</label>
+        <textarea
+          id="alert-template"
+          rows={4}
+          maxLength={MAX_ALERT_MESSAGE_LENGTH}
+          value={draft.messageTemplate}
+          placeholder={DEFAULT_PRICE_MOVE_TEMPLATE}
+          onChange={(event) => update({ messageTemplate: event.target.value })}
+        />
+        <span className="alert-field-hint">
+          Blank uses the built-in message. Placeholders:{" "}
+          {["{arrow}", "{exchange}", "{pair}", "{previousPrice}", "{price}", "{changePercent}", "{merchant}", "{checkedAt}"].map(
+            (placeholder) => (
+              <code key={placeholder}>{placeholder}</code>
+            ),
+          )}
+          {" "}— unknown ones are left as written.
+        </span>
+      </div>
+
+      {preview ? (
+        <div className="alert-preview-wrap">
+          <span className="alert-preview-label">Preview</span>
+          <pre className="alert-preview">{preview}</pre>
+        </div>
+      ) : null}
+
+      <div className="alert-actions">
+        <button className="alert-primary-button" type="button" onClick={onSave}>
+          Save settings
+        </button>
+        <button
+          className="alert-secondary-button"
+          type="button"
+          onClick={onTest}
+          disabled={status.kind === "testing" || !pairValid}
+        >
+          {status.kind === "testing" ? "Sending…" : "Send test message"}
+        </button>
+        {usingBrowser ? (
+          <button className="alert-ghost-button" type="button" onClick={onReset}>
+            Use server settings
+          </button>
+        ) : null}
+        <span className={`alert-settings-status is-${status.kind}`} role="status">
+          {status.message ?? ""}
+        </span>
+      </div>
+      <p className="alert-settings-note">
+        {usingBrowser
+          ? "Saved in this browser. Every dashboard refresh uses these settings; other visitors and the scheduled check keep using the server configuration."
+          : server
+            ? `Using the server configuration: price moves ${server.priceMove.enabled ? "on" : "off"}, threshold ${server.priceMove.minMovePercent}% / ${server.priceMove.minMoveAbsolute} ${fiat}/USDT, cooldown ${server.priceMove.cooldownSeconds}s.`
+            : "Loading the server alert configuration…"}
+      </p>
+    </section>
+  );
+}
+
+/** Both credentials filled in, or none — a lone field would silently fall back. */
+function credentialsPaired(draft: AlertDraft): boolean {
+  return Boolean(draft.botToken.trim()) === Boolean(draft.chatId.trim());
+}
+
 function ExchangeCard({
   exchange,
   quote,
@@ -574,11 +891,39 @@ export default function HomePage() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [blocklistSettings, setBlocklistSettings] = useState<MerchantBlocklistSettings | null>(null);
+  const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
+  const [alertDraft, setAlertDraft] = useState<AlertDraft>(() => settingsToDraft(DEFAULT_ALERT_SETTINGS));
+  const [alertStatus, setAlertStatus] = useState<AlertStatus>({ kind: "idle" });
+  const [alertPreviewTime, setAlertPreviewTime] = useState<string | null>(null);
+  const alertDraftTouched = useRef(false);
   const lastSuccessfulFiat = useRef<FiatCurrency | null>(null);
 
   useEffect(() => {
     setBlocklistSettings(readBrowserBlocklistSettings());
+    // Alerts are only ever rendered on the client, so this also gives the
+    // message preview a real timestamp without breaking hydration.
+    setAlertPreviewTime(new Date().toISOString());
+    const stored = readStoredAlertSettings();
+    if (stored) {
+      alertDraftTouched.current = true;
+      setAlertSettings(stored);
+      setAlertDraft(settingsToDraft(stored));
+    }
   }, []);
+
+  // Nothing saved in this browser yet: show the server's own alert values so
+  // the panel starts from what is actually in effect.
+  useEffect(() => {
+    const serverPriceMove = quotes?.alerts?.priceMove;
+    if (!serverPriceMove || alertSettings !== null || alertDraftTouched.current) return;
+    setAlertDraft((current) => ({
+      ...current,
+      enabled: serverPriceMove.enabled,
+      minMovePercent: String(serverPriceMove.minMovePercent),
+      minMoveAbsolute: String(serverPriceMove.minMoveAbsolute),
+      cooldownSeconds: String(serverPriceMove.cooldownSeconds),
+    }));
+  }, [quotes, alertSettings]);
 
   // Keep the browser copy and the cookie the API routes read in step, so a
   // refresh and an alert check filter exactly what the dashboard is showing.
@@ -627,6 +972,81 @@ export default function HomePage() {
     });
   }, []);
 
+  const changeAlertDraft = useCallback((next: AlertDraft) => {
+    alertDraftTouched.current = true;
+    setAlertDraft(next);
+  }, []);
+
+  /** Save the panel to this browser; the next refresh uses it immediately. */
+  const saveAlertSettings = useCallback(() => {
+    const normalized = normalizeAlertSettings(draftToRaw(alertDraft));
+    if (normalized.issues.length) {
+      setAlertStatus({ kind: "error", message: alertIssueMessage(normalized.issues) });
+      return;
+    }
+    try {
+      window.localStorage.setItem(ALERT_SETTINGS_STORAGE_KEY, JSON.stringify(normalized.settings));
+    } catch {
+      // The settings still apply for this session; only persistence failed.
+    }
+    setAlertSettings(normalized.settings);
+    setAlertDraft(settingsToDraft(normalized.settings));
+    setAlertStatus({ kind: "saved", message: "Saved in this browser — alerts use these settings from now on." });
+  }, [alertDraft]);
+
+  const resetAlertSettings = useCallback(() => {
+    try {
+      window.localStorage.removeItem(ALERT_SETTINGS_STORAGE_KEY);
+    } catch {
+      // Nothing saved, or storage is unavailable: the server path still applies.
+    }
+    alertDraftTouched.current = false;
+    const serverPriceMove = quotes?.alerts?.priceMove;
+    setAlertSettings(null);
+    setAlertDraft({
+      ...settingsToDraft(DEFAULT_ALERT_SETTINGS),
+      ...(serverPriceMove
+        ? {
+            enabled: serverPriceMove.enabled,
+            minMovePercent: String(serverPriceMove.minMovePercent),
+            minMoveAbsolute: String(serverPriceMove.minMoveAbsolute),
+            cooldownSeconds: String(serverPriceMove.cooldownSeconds),
+          }
+        : {}),
+    });
+    setAlertStatus({ kind: "saved", message: "Using the server's Telegram settings again." });
+  }, [quotes]);
+
+  const sendTestAlert = useCallback(async () => {
+    const normalized = normalizeAlertSettings(draftToRaw(alertDraft));
+    const credentialIssues = normalized.issues.filter((issue) => issue !== "messageTemplate");
+    if (credentialIssues.length) {
+      setAlertStatus({ kind: "error", message: alertIssueMessage(credentialIssues) });
+      return;
+    }
+    setAlertStatus({ kind: "testing", message: "Sending the test message…" });
+    try {
+      const response = await fetch("/api/alerts/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: normalized.settings }),
+        cache: "no-store",
+      });
+      const result = (await response.json()) as { sent?: boolean; error?: string };
+      if (!response.ok || !result.sent) {
+        setAlertStatus({
+          kind: "error",
+          message: result.error ?? "Telegram did not accept the test message.",
+        });
+        return;
+      }
+      setAlertPreviewTime(new Date().toISOString());
+      setAlertStatus({ kind: "sent", message: "Test message sent — check your Telegram chat." });
+    } catch {
+      setAlertStatus({ kind: "error", message: "Could not reach the alert endpoint. Try again." });
+    }
+  }, [alertDraft]);
+
   useEffect(() => {
     if (!blocklistSettings) return;
     let active = true;
@@ -651,6 +1071,9 @@ export default function HomePage() {
               enabled: blocklistSettings.enabled,
               merchants: blocklistSettings.merchants,
             },
+            // Viewer-specific alert settings; omitted until saved, so the
+            // server keeps using its environment configuration.
+            alerts: alertSettings ?? undefined,
           }),
           cache: "no-store",
           signal: controller.signal,
@@ -684,7 +1107,7 @@ export default function HomePage() {
       window.clearInterval(interval);
       controller?.abort();
     };
-  }, [fiat, refreshKey, blocklistSettings]);
+  }, [fiat, refreshKey, blocklistSettings, alertSettings]);
 
   const activeBlocklist = useMemo(
     () => compileMerchantBlocklist(blocklistSettings?.enabled ? blocklistSettings.merchants : []),
@@ -751,6 +1174,10 @@ export default function HomePage() {
               <span className="feed-indicator" />
               <span>{visibleQuotes ? `${liveSides} / ${EXCHANGES.length * 2} feeds live` : "Connecting to markets"}</span>
             </div>
+            <a className="alert-link-button" href="#telegram-alerts" aria-label="Telegram alert settings">
+              <span className="alert-link-icon" aria-hidden="true">✈</span>
+              <span>Alerts</span>
+            </a>
             <button className="refresh-button" type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={refreshing}>
               <RefreshIcon spinning={refreshing} />
               <span>{refreshing ? "Refreshing" : "Refresh"}</span>
@@ -825,6 +1252,19 @@ export default function HomePage() {
             onChange={(settings) => setBlocklistSettings(settings)}
           />
         ) : null}
+
+        <AlertSettingsPanel
+          draft={alertDraft}
+          saved={alertSettings}
+          status={alertStatus}
+          server={quotes?.alerts ?? null}
+          fiat={fiat}
+          previewTime={alertPreviewTime}
+          onChange={changeAlertDraft}
+          onSave={saveAlertSettings}
+          onReset={resetAlertSettings}
+          onTest={() => void sendTestAlert()}
+        />
 
         {fetchError ? (
           <div className="alert-banner" role="status">

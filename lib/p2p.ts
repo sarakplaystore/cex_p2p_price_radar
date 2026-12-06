@@ -140,6 +140,26 @@ export function exchangeSpread(
   };
 }
 
+/** Which alert settings the server actually applied to this response. */
+export interface AlertStatusSummary {
+  /** Telegram delivery is possible (browser credentials or server env vars). */
+  telegramConfigured: boolean;
+  /** Where the bot token/chat id came from. */
+  telegramSource: "browser" | "server" | "none";
+  priceMove: {
+    enabled: boolean;
+    minMovePercent: number;
+    minMoveAbsolute: number;
+    cooldownSeconds: number;
+    customMessage: boolean;
+  };
+  arbitrage: {
+    minSpreadPercent: number;
+    cooldownSeconds: number;
+    customMessage: boolean;
+  };
+}
+
 export interface QuotesPayload {
   asset: "USDT";
   fiat: FiatCurrency;
@@ -149,6 +169,8 @@ export interface QuotesPayload {
   exchanges: ExchangeQuote[];
   /** Merchant blocklist the server actually applied, for debugging/verification. */
   blocklist?: { enabled: boolean; merchants: BlockedMerchant[] };
+  /** Telegram/price-move configuration applied to this response (never the credentials). */
+  alerts?: AlertStatusSummary;
 }
 
 export const DEFAULT_BLOCKED_MERCHANTS = [

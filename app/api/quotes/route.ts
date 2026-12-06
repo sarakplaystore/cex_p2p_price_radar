@@ -1,6 +1,17 @@
 import { NextResponse, after } from "next/server";
 import { getArbitrageAlertConfig, notifyArbitrageOpportunities } from "@/lib/alerts";
-import { getPriceMoveAlertConfig, notifyPriceMovements } from "@/lib/price-alerts";
+import {
+  applyPriceMoveAlertSettings,
+  applyTelegramOverride,
+  alertSettingsHaveCredentials,
+  normalizeAlertSettings,
+  type AlertSettings,
+} from "@/lib/alert-settings";
+import {
+  describePriceMoveAlertConfig,
+  getPriceMoveAlertConfig,
+  notifyPriceMovements,
+} from "@/lib/price-alerts";
 import { readBlocklistSettings, readMerchantBlocklistCookie, type MerchantBlocklistSettings } from "@/lib/blocklist";
 import { loadSideQuote } from "@/lib/exchanges";
 import {
@@ -9,6 +20,7 @@ import {
   EXCHANGES,
   exchangeSpread,
   normalizeBlockedMerchants,
+  type AlertStatusSummary,
   type ExchangeQuote,
   type FiatCurrency,
   type QuotesPayload,
@@ -56,7 +68,43 @@ function resolveBlocklist(request: Request, explicit: unknown): MerchantBlocklis
   return readMerchantBlocklistCookie(request.headers.get("cookie")) ?? defaultBlocklist();
 }
 
-async function createQuotesResponse(requestedFiatValue: unknown, blocklist: MerchantBlocklistSettings) {
+/**
+ * Alert settings saved in the visitor's browser arrive with the refresh, so
+ * that browser's alerts can use its own bot/chat, thresholds, and message
+ * without a redeploy. A null result keeps the server's environment config.
+ */
+function toAlertSettings(value: unknown): AlertSettings | null {
+  if (value === undefined || value === null) return null;
+  return normalizeAlertSettings(value).settings;
+}
+
+function alertStatus(
+  priceMove: ReturnType<typeof applyPriceMoveAlertSettings>,
+  arbitrage: ReturnType<typeof getArbitrageAlertConfig>,
+  browserSettings: AlertSettings | null,
+): AlertStatusSummary {
+  const serverTelegramConfigured = Boolean(
+    getPriceMoveAlertConfig().botToken && getPriceMoveAlertConfig().chatId,
+  );
+  const browserTelegramConfigured = browserSettings !== null && alertSettingsHaveCredentials(browserSettings);
+  const telegramConfigured = Boolean(priceMove.botToken && priceMove.chatId);
+  return {
+    telegramConfigured,
+    telegramSource: browserTelegramConfigured ? "browser" : serverTelegramConfigured ? "server" : "none",
+    priceMove: describePriceMoveAlertConfig(priceMove),
+    arbitrage: {
+      minSpreadPercent: arbitrage.minSpreadPercent,
+      cooldownSeconds: arbitrage.cooldownSeconds,
+      customMessage: arbitrage.messageTemplate !== null,
+    },
+  };
+}
+
+async function createQuotesResponse(
+  requestedFiatValue: unknown,
+  blocklist: MerchantBlocklistSettings,
+  browserAlertSettings: AlertSettings | null = null,
+) {
   const requestedFiat =
     typeof requestedFiatValue === "string" ? requestedFiatValue.toUpperCase() : DEFAULT_FIAT;
 
@@ -69,8 +117,12 @@ async function createQuotesResponse(requestedFiatValue: unknown, blocklist: Merc
 
   const fiat = requestedFiat as FiatCurrency;
   const blockedMerchants = blocklist.enabled ? blocklist.merchants : [];
-  const alertConfig = getArbitrageAlertConfig();
-  const priceMoveConfig = getPriceMoveAlertConfig();
+  // Environment configuration first, then the browser's saved settings.
+  const alertConfig = applyTelegramOverride(getArbitrageAlertConfig(), browserAlertSettings);
+  const priceMoveConfig = applyPriceMoveAlertSettings(
+    getPriceMoveAlertConfig(),
+    browserAlertSettings,
+  );
   const exchangeQuotes: ExchangeQuote[] = await Promise.all(
     EXCHANGES.map(async ({ id }) => {
       const [buy, sell] = await Promise.all([
@@ -96,6 +148,7 @@ async function createQuotesResponse(requestedFiatValue: unknown, blocklist: Merc
     refreshAfterSeconds: 30,
     exchanges: exchangeQuotes,
     blocklist: { enabled: blocklist.enabled, merchants: blockedMerchants },
+    alerts: alertStatus(priceMoveConfig, alertConfig, browserAlertSettings),
   };
 
   // Alert as soon as an opportunity or a price move is seen on a refresh,
@@ -131,10 +184,10 @@ export async function GET(request: Request) {
     if (!Array.isArray(parsed) && !isRecord(parsed)) {
       return blocklistError("The blocked merchant list must be an array.");
     }
-    return createQuotesResponse(searchParams.get("fiat"), toBlocklistSettings(parsed));
+    return createQuotesResponse(searchParams.get("fiat"), toBlocklistSettings(parsed), null);
   }
 
-  return createQuotesResponse(searchParams.get("fiat"), resolveBlocklist(request, undefined));
+  return createQuotesResponse(searchParams.get("fiat"), resolveBlocklist(request, undefined), null);
 }
 
 export async function POST(request: Request) {
@@ -159,5 +212,6 @@ export async function POST(request: Request) {
   return createQuotesResponse(
     body.fiat,
     explicit === undefined ? resolveBlocklist(request, undefined) : toBlocklistSettings(explicit),
+    toAlertSettings(body.alerts),
   );
 }
