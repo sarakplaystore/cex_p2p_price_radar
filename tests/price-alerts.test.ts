@@ -8,6 +8,7 @@ import {
   type ArbitrageAlertConfig,
 } from "../lib/alerts";
 import {
+  buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
   formatPriceMoveAlert,
   getPriceMoveAlertConfig,
@@ -15,6 +16,7 @@ import {
   resetPriceMoveAlertState,
   trackPriceMovements,
   type PriceMoveAlertConfig,
+  type PriceMovement,
 } from "../lib/price-alerts";
 import {
   findArbitrageOpportunities,
@@ -361,6 +363,24 @@ test("the arbitrage alert accepts a custom message template too", async (t) => {
   assert.equal(String(sent[0]?.text), "OKX: 1.0000 → 1.0010 USD (0.100%, $1.00)");
 });
 
+test("arbitrage templates can quote every exchange's prices too", () => {
+  const [opportunity] = findArbitrageOpportunities([quote(1, 1.001)], "USD", 0.1);
+  assert.ok(opportunity);
+  const snapshot = buildMarketSnapshot(
+    [quote(1, 1.001, "okx"), quote(1.002, 1.003, "binance")],
+    "USD",
+  );
+
+  const message = formatArbitrageAlert(
+    [opportunity],
+    0.1,
+    CHECKED_AT,
+    "{exchange} {spreadPercent} · okx {okxBuy}/{okxSell} · best sell {bestSell} @ {bestSellExchange}",
+    snapshot,
+  );
+  assert.equal(message, "OKX 0.100% · okx 1.0000/1.0010 · best sell 1.0030 @ Binance");
+});
+
 test("alerts/check reports price moves and alerts the second time the price changes", async (t) => {
   resetPriceMoveAlertState();
   resetArbitrageAlertState();
@@ -445,4 +465,97 @@ test("alerts/check reports price moves and alerts the second time the price chan
   assert.match(text, /📉 Binance buy: 1\.0010→0\.9990/);
   assert.match(text, /📈 OKX buy: 1\.0020→1\.0040/);
   assert.match(text, /📉 OKX sell: 1\.0010→1\.0005/);
+});
+
+function movement(overrides: Partial<PriceMovement> = {}): PriceMovement {
+  return {
+    exchange: "okx",
+    fiat: "USD",
+    side: "buy",
+    price: 1.001,
+    previousPrice: 1,
+    change: 0.001,
+    changePercent: 0.1,
+    direction: "up",
+    merchant: "Buyer",
+    merchantId: "merchant-1",
+    ...overrides,
+  };
+}
+
+test("the market snapshot lists all four exchanges with buy and sell prices", () => {
+  const snapshot = buildMarketSnapshot([quote(1, 1.002, "okx"), quote(1.001, null, "binance")], "USD");
+
+  // Feed order, one row per exchange even when a feed is down.
+  assert.deepEqual(snapshot.exchanges.map((row) => row.exchange), ["binance", "okx", "bybit", "bitget"]);
+  const rows = new Map(snapshot.exchanges.map((row) => [row.exchange, row]));
+  assert.equal(rows.get("binance")?.buy, 1.001);
+  assert.equal(rows.get("binance")?.sell, null);
+  assert.equal(rows.get("okx")?.buy, 1);
+  assert.equal(rows.get("okx")?.sell, 1.002);
+  assert.equal(rows.get("bybit")?.buy, null);
+
+  assert.deepEqual(snapshot.bestBuy, { exchange: "okx", price: 1, merchant: "Buyer" });
+  assert.deepEqual(snapshot.bestSell, { exchange: "okx", price: 1.002, merchant: "Seller" });
+  assert.equal(buildMarketSnapshot([], "USD").bestBuy, null);
+  assert.equal(buildMarketSnapshot([], "USD").bestSell, null);
+});
+
+test("templates can quote every exchange's buy and sell price, plus the best ones", () => {
+  const snapshot = buildMarketSnapshot(
+    [quote(1, 1.002, "okx"), quote(1.001, 1.004, "binance")],
+    "USD",
+  );
+  const template = [
+    "{exchange} {previousPrice} → {price} ({changePercent})",
+    "{allPrices}",
+    "best buy {bestBuy} @ {bestBuyExchange}, best sell {bestSell} @ {bestSellExchange}",
+    "buys: {buyPrices}",
+    "sells: {sellPrices}",
+    "bybit: {bybitBuy}/{bybitSell} · okx alias: {okx_buy}/{okx_sell}",
+  ].join("\n");
+
+  const message = formatPriceMoveAlert([movement()], CHECKED_AT, { template, snapshot });
+
+  assert.match(message, /OKX 1\.0000 → 1\.0010 \(\+0\.100%\)/);
+  assert.match(
+    message,
+    /Binance {2}buy 1\.0010 · sell 1\.0040\nOKX {6}buy 1\.0000 · sell 1\.0020\nBybit {4}buy — · sell —\nBitget {3}buy — · sell —/,
+  );
+  assert.match(message, /best buy 1\.0000 @ OKX, best sell 1\.0040 @ Binance/);
+  assert.match(message, /buys: Binance 1\.0010 · OKX 1\.0000 · Bybit — · Bitget —/);
+  assert.match(message, /sells: Binance 1\.0040 · OKX 1\.0020 · Bybit — · Bitget —/);
+  assert.match(message, /bybit: —\/— · okx alias: 1\.0000\/1\.0020/);
+});
+
+test("price move alerts send the whole market, not just the exchange that moved", async (t) => {
+  resetPriceMoveAlertState();
+  t.after(resetPriceMoveAlertState);
+
+  const messages: string[] = [];
+  const fetchFn = async (_input: RequestInfo | URL, init?: RequestInit) => {
+    messages.push(String(JSON.parse(String(init?.body)).text));
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const config: PriceMoveAlertConfig = {
+    ...TEST_CONFIG,
+    messageTemplate: "{exchange} moved to {price} · binance {binanceBuy}/{binanceSell} · bitget {bitgetBuy}/{bitgetSell}",
+  };
+
+  await notifyPriceMovements(
+    [quote(1, 1.002, "okx"), quote(1.001, 1.004, "binance"), quote(1.005, 1.007, "bitget")],
+    "USD",
+    { config, now: CHECKED_AT, fetchFn },
+  );
+  await notifyPriceMovements(
+    [quote(1.001, 1.002, "okx"), quote(1.001, 1.004, "binance"), quote(1.005, 1.007, "bitget")],
+    "USD",
+    { config, now: CHECKED_AT, fetchFn },
+  );
+
+  assert.equal(messages.length, 1);
+  assert.match(
+    messages[0] ?? "",
+    /OKX moved to 1\.0010 · binance 1\.0010\/1\.0040 · bitget 1\.0050\/1\.0070/,
+  );
 });

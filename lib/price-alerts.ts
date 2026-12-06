@@ -1,17 +1,20 @@
 import { parseMessageTemplate, renderAlertTemplate } from "./alert-template";
 import {
+  buildMarketSnapshot,
   exchangeName,
   formatPrice,
   formatSignedPercent,
   formatSignedPrice,
+  marketSnapshotTemplateVars,
   sendTelegramMessage,
+  type MarketSnapshot,
   type TelegramConfig,
 } from "./alerts";
 import {
+  bestSideOffer,
   type ExchangeId,
   type ExchangeQuote,
   type FiatCurrency,
-  type P2POffer,
   type P2PSide,
 } from "./p2p";
 
@@ -76,20 +79,6 @@ export interface PriceMovement {
   merchantId: string | null;
 }
 
-/** The best ad for a side: cheapest when buying USDT, dearest when selling it. */
-export function bestPriceOffer(quote: ExchangeQuote, side: P2PSide): P2POffer | null {
-  const sideQuote = side === "buy" ? quote.buy : quote.sell;
-  if (sideQuote.status !== "live") return null;
-  let best: P2POffer | null = null;
-  for (const offer of sideQuote.offers) {
-    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
-    if (best === null || (side === "buy" ? offer.price < best.price : offer.price > best.price)) {
-      best = offer;
-    }
-  }
-  return best;
-}
-
 const TRACKED_SIDES: readonly P2PSide[] = ["buy", "sell"];
 /** Hide floating-point dust when a threshold is an exact value (e.g. 0.1%). */
 const EPSILON = 1e-9;
@@ -141,7 +130,7 @@ export function trackPriceMovements(
 
   for (const quote of exchanges) {
     for (const side of sides) {
-      const best = bestPriceOffer(quote, side);
+      const best = bestSideOffer(quote, side);
       // An unavailable side keeps its old baseline, so the next live price is
       // still compared with the last price this bot actually saw.
       if (!best) continue;
@@ -184,6 +173,25 @@ export function trackPriceMovements(
   return movements;
 }
 
+/** A representative move for previews and the test message. */
+export function samplePriceMovement(fiat: FiatCurrency): PriceMovement {
+  const previousPrice = fiat === "USD" ? 1 : 4_000;
+  const price = fiat === "USD" ? 1.001 : 4_010;
+  const change = price - previousPrice;
+  return {
+    exchange: "okx",
+    fiat,
+    side: "buy",
+    price,
+    previousPrice,
+    change,
+    changePercent: (change / previousPrice) * 100,
+    direction: change > 0 ? "up" : "down",
+    merchant: "Sample Merchant",
+    merchantId: "123456789",
+  };
+}
+
 export const DEFAULT_PRICE_MOVE_TEMPLATE = [
   "{arrow} P2P price move — {exchange} {pair}",
   "{sideLabel}",
@@ -196,9 +204,14 @@ export function sideLabel(side: P2PSide): string {
 }
 
 /** Placeholders available inside PRICE_MOVE_MESSAGE_TEMPLATE. */
-export function priceMoveTemplateVars(movement: PriceMovement, checkedAt: Date): Record<string, string> {
+export function priceMoveTemplateVars(
+  movement: PriceMovement,
+  checkedAt: Date,
+  snapshot?: MarketSnapshot | null,
+): Record<string, string> {
   const { fiat } = movement;
   return {
+    ...(snapshot ? marketSnapshotTemplateVars(snapshot) : {}),
     exchange: exchangeName(movement.exchange),
     exchangeId: movement.exchange,
     asset: "USDT",
@@ -229,12 +242,17 @@ export function priceMoveTemplateVars(movement: PriceMovement, checkedAt: Date):
 export function formatPriceMoveAlert(
   movements: readonly PriceMovement[],
   checkedAt: Date,
-  options: { template?: string | null; minMovePercent?: number; minMoveAbsolute?: number } = {},
+  options: {
+    template?: string | null;
+    minMovePercent?: number;
+    minMoveAbsolute?: number;
+    snapshot?: MarketSnapshot | null;
+  } = {},
 ): string {
   if (!movements.length) return "";
   const template = options.template ?? DEFAULT_PRICE_MOVE_TEMPLATE;
   const blocks = movements.map((movement) =>
-    renderAlertTemplate(template, priceMoveTemplateVars(movement, checkedAt)),
+    renderAlertTemplate(template, priceMoveTemplateVars(movement, checkedAt, options.snapshot)),
   );
 
   if (options.template) return blocks.join("\n\n");
@@ -303,6 +321,7 @@ export async function notifyPriceMovements(
         template: config.messageTemplate,
         minMovePercent: config.minMovePercent,
         minMoveAbsolute: config.minMoveAbsolute,
+        snapshot: buildMarketSnapshot(exchanges, fiat),
       }),
       options.fetchFn,
     );
@@ -334,3 +353,12 @@ export function describePriceMoveAlertConfig(
     customMessage: config.messageTemplate !== null,
   };
 }
+
+/** Market-snapshot helpers live in lib/alerts.ts (shared with arbitrage). */
+export {
+  buildMarketSnapshot,
+  marketSnapshotTemplateVars,
+  sampleMarketSnapshot,
+  type ExchangePriceSnapshot,
+  type MarketSnapshot,
+} from "./alerts";

@@ -98,8 +98,28 @@ Placeholders (case-insensitive; an unknown `{placeholder}` is left as written so
 | `{change}` / `{changePercent}` | `+0.0010` / `+0.100%` |
 | `{merchant}` / `{merchantId}` | `Buyer` / `merchant-1` |
 | `{checkedAt}` | `2026-12-05T10:00:00.000Z` |
+| `{binanceBuy}` / `{binanceSell}` | best buy / sell price on Binance — also `{okxBuy}`, `{okxSell}`, `{bybitBuy}`, `{bybitSell}`, `{bitgetBuy}`, `{bitgetSell}`, or the `{okx_buy}` spelling; `—` when that feed is down |
+| `{allPrices}` (or `{prices}`) | every exchange on its own line:<br>`Binance  buy 1.0090 · sell 1.0110` |
+| `{buyPrices}` / `{sellPrices}` | one line per side:<br>`Binance 1.0090 · OKX 1.0010 · Bybit — · Bitget 1.0080` |
+| `{bestBuy}` / `{bestSell}` | best price across all four exchanges |
+| `{bestBuyExchange}` / `{bestBuyMerchant}` | where the best buy price is (same for `bestSell…`) |
+| `{bestBuyLine}` / `{bestSellLine}` | `1.0010 on OKX from Sample Merchant` |
 
-`ARBITRAGE_MESSAGE_TEMPLATE` accepts `{exchange}`, `{exchangeId}`, `{asset}`, `{fiat}`, `{pair}`, `{buyPrice}`, `{sellPrice}`, `{buyMerchant}`, `{sellMerchant}`, `{spread}`, `{spreadSigned}`, `{spreadPercent}`, `{profit}`, `{profitPerThousand}`, `{threshold}`, and `{checkedAt}`.
+Every exchange is always listed, in feed order (Binance, OKX, Bybit, Bitget), with `—` for a side whose feed is unavailable, so a message never shifts around. Example that quotes the whole market under each move:
+
+```text
+PRICE_MOVE_MESSAGE_TEMPLATE={arrow} {exchange} {sideLabel}: {previousPrice} → {price} ({changePercent})\n{allPrices}
+```
+
+```text
+📉 OKX Buy side — you buy USDT: 1.0000 → 0.9990 (-0.100%)
+Binance  buy 1.0090 · sell 1.0110
+OKX      buy 0.9990 · sell 1.0030
+Bybit    buy 1.0100 · sell 1.0120
+Bitget   buy 1.0080 · sell 1.0130
+```
+
+`ARBITRAGE_MESSAGE_TEMPLATE` accepts `{exchange}`, `{exchangeId}`, `{asset}`, `{fiat}`, `{pair}`, `{buyPrice}`, `{sellPrice}`, `{buyMerchant}`, `{sellMerchant}`, `{spread}`, `{spreadSigned}`, `{spreadPercent}`, `{profit}`, `{profitPerThousand}`, `{threshold}`, `{checkedAt}`, and every market-wide placeholder above (the per-exchange prices, `{allPrices}`, `{buyPrices}`, `{sellPrices}`, `{bestBuy}`/`{bestSell}` and their exchange/merchant companions).
 
 Price-move baselines and cooldowns live in memory per server instance, like the arbitrage de-duplication, so a cold start records a fresh baseline instead of alerting on the first price it sees. Keep the dashboard open (it checks every 30 seconds) or schedule the check endpoint for continuous coverage; a scheduled check that lands on a cold instance starts from a new baseline.
 
