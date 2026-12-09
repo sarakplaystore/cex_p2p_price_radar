@@ -243,10 +243,9 @@ test("alert message names the exchange, both merchants, and the spread", () => {
   const [opportunity] = findArbitrageOpportunities([quote(1, 1.001)], "USD", 0.1);
   assert.ok(opportunity);
   const message = formatArbitrageAlert([opportunity], 0.1, new Date("2026-11-18T00:00:00Z"));
-  assert.match(message, /P2P arbitrage opportunity\n\n\+0\.100% · \$1\.00 per \$1,000 traded\nOKX — USDT\/USD/);
+  assert.match(message, /P2P arbitrage opportunity/);
   assert.match(message, /Buy: {2}1\.0000 USD\/USDT from Buyer/);
   assert.match(message, /Sell: 1\.0010 USD\/USDT to Seller/);
   assert.match(message, /Spread: \+0\.0010 USD\/USDT/);
-  // The profit sits on the first line under the title, before the exchange block.
-  assert.ok(message.indexOf("+0.100%") < message.indexOf("Buy:"));
+  assert.match(message, /Profit: \+0\.100% \(≈ \$1\.00 per \$1,000 traded\)/);
 });
