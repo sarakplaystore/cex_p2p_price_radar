@@ -167,6 +167,11 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .alert-field.is-invalid input { border-color: #e8b3a7; background: #fff8f6; }
 .alert-field-hint { color: #93a0a4; font-size: 9px; line-height: 1.6; }
 .alert-field-hint code { margin: 0 1px; }
+.alert-var-chips { display: inline-flex; flex-wrap: wrap; gap: 3px; vertical-align: middle; }
+.alert-var-chip { padding: 1px 5px; border: 1px solid #e3ecea; border-radius: 4px; background: #f0f5f4; color: #4f6a72; font-family: var(--body-font); font-size: 9px; line-height: 1.6; cursor: pointer; transition: border-color .14s, background .14s, color .14s; }
+.alert-var-chip:hover { border-color: #b9d9d0; background: #e6f4ef; color: #0b8867; }
+.alert-var-chip:active { transform: translateY(1px); }
+.alert-var-chip:focus-visible { outline: 2px solid #8fd6bf; outline-offset: 1px; }
 .alert-settings-warning { margin: -2px 0 0; padding: 8px 10px; border: 1px solid #f3ddc6; border-radius: 8px; background: #fffaf2; color: #7d5a26; font-size: 9px; line-height: 1.5; }
 .alert-preview-wrap { display: grid; gap: 6px; }
 .alert-preview-label { color: #8b999e; font-size: 8px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }

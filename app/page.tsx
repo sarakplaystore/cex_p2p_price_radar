@@ -53,6 +53,7 @@ import {
   type AlertSettings,
   type AlertSettingsIssue,
 } from "@/lib/alert-settings";
+import { insertTemplateVariable } from "@/lib/alert-template";
 import {
   buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
@@ -597,6 +598,39 @@ function AlertSettingsPanel({
       })
     : "";
   const tokenValid = draft.botToken.trim() === "" || isValidTelegramBotToken(draft.botToken);
+  const messageRef = useRef<HTMLTextAreaElement | null>(null);
+
+  /** Chips write into the custom message at the caret, so the box builds itself. */
+  const insertVariable = (variable: string) => {
+    const textarea = messageRef.current;
+    const current = draft.messageTemplate;
+    const start = textarea?.selectionStart ?? current.length;
+    const end = textarea?.selectionEnd ?? current.length;
+    const next = insertTemplateVariable(current, start, end, variable, MAX_ALERT_MESSAGE_LENGTH);
+    update({ messageTemplate: next.text });
+    requestAnimationFrame(() => {
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
+  const variableChips = (placeholders: readonly string[]) => (
+    <span className="alert-var-chips">
+      {placeholders.map((placeholder) => (
+        <button
+          key={placeholder}
+          type="button"
+          className="alert-var-chip"
+          title={`Add ${placeholder} to the message`}
+          onClick={() => insertVariable(placeholder)}
+        >
+          {placeholder}
+        </button>
+      ))}
+    </span>
+  );
+
   const chatValid = draft.chatId.trim() === "" || isValidTelegramChatId(draft.chatId);
   const pairValid = credentialsPaired(draft);
 
@@ -712,6 +746,7 @@ function AlertSettingsPanel({
         <label htmlFor="alert-template">Custom message</label>
         <textarea
           id="alert-template"
+          ref={messageRef}
           rows={4}
           maxLength={MAX_ALERT_MESSAGE_LENGTH}
           value={draft.messageTemplate}
@@ -719,27 +754,39 @@ function AlertSettingsPanel({
           onChange={(event) => update({ messageTemplate: event.target.value })}
         />
         <span className="alert-field-hint">
-          Blank uses the built-in message. This move:{" "}
-          {["{arrow}", "{exchange}", "{side}", "{previousPrice}", "{price}", "{changePercent}", "{merchant}", "{checkedAt}"].map(
-            (placeholder) => (
-              <code key={placeholder}>{placeholder}</code>
-            ),
-          )}
+          Blank uses the built-in message. Tap a placeholder to add it where the cursor is — the
+          preview below updates as you build the message.
         </span>
         <span className="alert-field-hint">
-          Every exchange, buy then sell:{" "}
-          {["{binanceBuy}", "{binanceSell}", "{okxBuy}", "{okxSell}", "{bybitBuy}", "{bybitSell}", "{bitgetBuy}", "{bitgetSell}"].map(
-            (placeholder) => (
-              <code key={placeholder}>{placeholder}</code>
-            ),
-          )}
+          This move:{` `}
+          {variableChips([
+            "{arrow}",
+            "{exchange}",
+            "{side}",
+            "{previousPrice}",
+            "{price}",
+            "{changePercent}",
+            "{merchant}",
+            "{checkedAt}",
+          ])}
         </span>
         <span className="alert-field-hint">
-          Whole market:{" "}
-          {["{allPrices}", "{buyPrices}", "{sellPrices}", "{bestBuy}", "{bestSell}"].map((placeholder) => (
-            <code key={placeholder}>{placeholder}</code>
-          ))}
-          {" "}— unknown placeholders are left as written.
+          Every exchange, buy then sell:{` `}
+          {variableChips([
+            "{binanceBuy}",
+            "{binanceSell}",
+            "{okxBuy}",
+            "{okxSell}",
+            "{bybitBuy}",
+            "{bybitSell}",
+            "{bitgetBuy}",
+            "{bitgetSell}",
+          ])}
+        </span>
+        <span className="alert-field-hint">
+          Whole market:{` `}
+          {variableChips(["{allPrices}", "{buyPrices}", "{sellPrices}", "{bestBuy}", "{bestSell}"])}
+          {` `}— unknown placeholders are left as written.
         </span>
       </div>
 
