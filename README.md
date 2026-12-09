@@ -56,7 +56,7 @@ The **Telegram alerts** panel on the dashboard configures the whole alert channe
 
 - **Bot token / chat ID** — paste a BotFather token and the chat id (send the bot `/start` once). Leave both blank to keep using the server's `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
 - **Price moves on/off**, **minimum move %**, **minimum move in fiat per USDT**, and **cooldown seconds** — the same knobs as the env vars below.
-- **Custom message** — the same template syntax, with a live preview underneath.
+- **Custom message** — the same template syntax, with a live preview underneath. Every placeholder is listed below the box as a chip: tap one to insert it where the cursor is (a space is added when it would otherwise glue onto the word before it, and the caret lands after the token), so the message can be built without typing braces by hand.
 - **Send test message** — sends one Telegram message immediately so you can confirm the bot works before waiting for a real move.
 - **Save settings** stores the panel in this browser's `localStorage` and sends it with every refresh; **Use server settings** removes it again.
 

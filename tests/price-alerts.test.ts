@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { insertTemplateVariable } from "../lib/alert-template";
 import { GET as checkAlerts } from "../app/api/alerts/check/route";
 import {
   formatArbitrageAlert,
@@ -562,4 +563,30 @@ test("price move alerts send the whole market, not just the exchange that moved"
     messages[0] ?? "",
     /OKX moved to 1\.0010 · binance 1\.0010\/1\.0040 · bitget 1\.0050\/1\.0070/,
   );
+});
+
+test("clicking a variable inserts it at the caret and puts the caret after it", () => {
+  // Empty message: the token lands on its own and the caret follows it.
+  assert.deepEqual(insertTemplateVariable("", 0, 0, "{price}"), {
+    text: "{price}",
+    caret: 7,
+  });
+
+  // Typed text: a space is added so the token never glues onto the word before it.
+  const typed = insertTemplateVariable("Price:", 6, 6, "{price}");
+  assert.equal(typed.text, "Price: {price}");
+  assert.equal(typed.caret, 14);
+
+  // Existing whitespace is respected, and a selection is replaced.
+  assert.equal(insertTemplateVariable("Price: ", 7, 7, "{price}").text, "Price: {price}");
+  const replaced = insertTemplateVariable("Hi {old}!", 3, 8, "{price}");
+  assert.equal(replaced.text, "Hi {price}!");
+  assert.equal(replaced.caret, 10);
+
+  // Out-of-range caret positions and the length cap never corrupt the message.
+  assert.equal(insertTemplateVariable("abc", 99, 99, "{x}").text, "abc {x}");
+  assert.deepEqual(insertTemplateVariable("abcdef", 6, 6, "{price}", 8), {
+    text: "abcdef {",
+    caret: 8,
+  });
 });
