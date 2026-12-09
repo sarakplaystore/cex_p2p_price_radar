@@ -384,14 +384,21 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
   .side-panel { padding: 14px; }
   .side-heading h3 { font-size: 11px; }
   .side-heading p { font-size: 8px; }
-  .offer-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .offer-card { padding: 10px; }
-  .merchant-name { font-size: 9px; }
+  /* One advertiser per row: side-by-side cards squeeze the price, limit and
+     merchant stats on a phone-sized screen. */
+  .offer-list { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .offer-card { padding: 11px 12px; }
+  .merchant-name { font-size: 10px; }
+  .merchant-avatar { width: 22px; height: 22px; font-size: 9px; }
+  .offer-price-line { margin-top: 8px; }
+  .limit-label { font-size: 8px; }
+  .limit-value { font-size: 9px; }
+  .merchant-stats { font-size: 8px; }
+  .aba-tag { font-size: 8px; }
   .alert-settings-grid, .alert-settings-grid.alert-settings-numbers { grid-template-columns: 1fr; }
   .offer-block-button { width: 22px; height: 22px; }
   .offer-block-button .block-icon { width: 13px; height: 13px; }
-  .offer-price-line strong { font-size: 15px; }
-  .limit-value { font-size: 8px; }
+  .offer-price-line strong { font-size: 18px; }
   .empty-state { height: 140px; }
   .page-footer { margin-top: 20px; }
   .footer-time { display: none; }
