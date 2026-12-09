@@ -18,7 +18,7 @@ npm run build
 
 ## Arbitrage Telegram alerts
 
-When the best **sell** price on an exchange beats the best **buy** price on the *same* exchange by at least **0.1%** (for example OKX buy $1.000 → sell $1.001), the dashboard sends a Telegram alert naming the exchange, both merchants, the spread, and the **profit in percent** (`Profit: +0.100% (≈ $1.00 per $1,000 traded)`). The same percentage drives the card badge (`ARB +0.10%`) and the alert threshold. Every exchange card shows its own best buy/sell spread and the estimated profit **per $1,000 traded** at those prices (buy $1.000 → sell $1.001 = **+$1.00 per $1,000**, before fees; the KHR market shows KHR per 1,000 KHR) — muted grey normally, turning into the gold `ARB` badge when the alert threshold is reached. The dashboard's buy/sell spread summary and the Telegram alert include the same per-$1,000 figure. Alerts are checked on every dashboard refresh (every 30 seconds) and via the standalone check endpoint below. A continuing opportunity re-alerts at most once per cooldown (default 15 minutes); if it closes and reappears, it alerts again immediately.
+When the best **sell** price on an exchange beats the best **buy** price on the *same* exchange by at least **0.1%** (for example OKX buy $1.000 → sell $1.001), the dashboard sends a Telegram alert that leads with the **profit in percent** right under the title (`+0.100% · $1.00 per $1,000 traded`), then names the exchange, both merchants, and the spread. The same percentage drives the card badge (`ARB +0.10%`) and the alert threshold. Every exchange card shows its own best buy/sell spread and the estimated profit **per $1,000 traded** at those prices (buy $1.000 → sell $1.001 = **+$1.00 per $1,000**, before fees; the KHR market shows KHR per 1,000 KHR) — muted grey normally, turning into the gold `ARB` badge when the alert threshold is reached. The dashboard's buy/sell spread summary and the Telegram alert include the same per-$1,000 figure. Alerts are checked on every dashboard refresh (every 30 seconds) and via the standalone check endpoint below. A continuing opportunity re-alerts at most once per cooldown (default 15 minutes); if it closes and reappears, it alerts again immediately.
 
 Setup (no alert is sent until these are set):
 
@@ -131,7 +131,21 @@ The profit percentage is the spread as a share of the buy price — the same num
 | `{profit}` | `$1.00` (USD) / `1,000 KHR` — money per 1,000 USDT traded |
 | `{profitPerThousand}` | `$1.00 per $1,000 traded` |
 
-The built-in message quotes both figures: `Profit: +0.100% (≈ $1.00 per $1,000 traded)`.
+The built-in message quotes both figures on the first line under the title: `+0.100% · $1.00 per $1,000 traded`.
+
+```text
+🚨 P2P arbitrage opportunity
+
++0.100% · $1.00 per $1,000 traded
+OKX — USDT/USD
+Buy:  1.0000 USD/USDT from Buyer
+Sell: 1.0010 USD/USDT to Seller
+Spread: +0.0010 USD/USDT
+
+Threshold: ≥ 0.1% on the same exchange (ABA Bank ads only).
+Checked: 2026-12-09T00:34:34.795Z
+Prices move fast — confirm both ads on the exchange before trading.
+```
 
 Example template that leads with the profit percentage:
 

@@ -312,11 +312,12 @@ export function formatArbitrageAlert(
   for (const opportunity of opportunities) {
     const fiat = opportunity.fiat;
     lines.push(
+      // Profit leads, directly under the title, so the alert is readable at a glance.
+      `${formatSignedPercent(opportunity.spreadPercent)} · ${formatProfitPerThousand(opportunity)}`,
       `${exchangeName(opportunity.exchange)} — USDT/${fiat}`,
       `Buy:  ${formatPrice(opportunity.buyPrice, fiat)} ${fiat}/USDT from ${opportunity.buyMerchant}`,
       `Sell: ${formatPrice(opportunity.sellPrice, fiat)} ${fiat}/USDT to ${opportunity.sellMerchant}`,
       `Spread: +${formatPrice(opportunity.spread, fiat)} ${fiat}/USDT`,
-      `Profit: ${formatSignedPercent(opportunity.spreadPercent)} (≈ ${formatProfitPerThousand(opportunity)})`,
       "",
     );
   }
