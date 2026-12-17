@@ -947,7 +947,7 @@ function SummaryCard({
   );
 }
 
-function BankArbitragePanel() {
+function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alertSettings: AlertSettings | null; serverTelegramConfigured: boolean }) {
   const [apiUrl, setApiUrl] = useState("");
   const [pollSeconds, setPollSeconds] = useState("0");
   const [randomSeconds, setRandomSeconds] = useState("0");
@@ -1016,6 +1016,29 @@ function BankArbitragePanel() {
   const b=Number(bankRate), bid=Number(bankBid)||b, ask=Number(bankAsk)||b, u=Number(usdPrice), k=Number(khrPrice);
   const usdToKhr = ask>0&&u>0&&k>0 ? (k/u/ask-1)*100 : null;
   const khrToUsd = bid>0&&u>0&&k>0 ? (bid*u/k-1)*100 : null;
+  const alertPending = useRef(false);
+  const alertedDirection = useRef<string | null>(null);
+  useEffect(() => {
+    if (!u || !k || !bid || !ask) return;
+    const candidates = [
+      { direction: "usd-to-khr", percent: usdToKhr },
+      { direction: "khr-to-usd", percent: khrToUsd },
+    ].filter((row): row is { direction: string; percent: number } => row.percent !== null && row.percent > 0)
+      .sort((left, right) => right.percent - left.percent);
+    const best = candidates[0];
+    if (!best) { alertedDirection.current = null; return; }
+    if ((!serverTelegramConfigured && !(alertSettings?.botToken && alertSettings?.chatId)) || alertPending.current || alertedDirection.current === best.direction) return;
+    alertPending.current = true;
+    void fetch("/api/alerts/cross-market", {
+      method: "POST", headers: {"Content-Type":"application/json"}, cache:"no-store",
+      body: JSON.stringify({direction:best.direction, percent:best.percent, usdPrice:u, khrPrice:k, bid, ask, settings:alertSettings}),
+    }).then(async response => {
+      const result = await response.json();
+      if (result.sent) { alertedDirection.current = best.direction; setStatus(`Telegram alert sent for ${best.direction === "usd-to-khr" ? "USD → KHR" : "KHR → USD"} opportunity.`); }
+      else if (!result.belowThreshold && result.error) setStatus(result.error);
+    }).catch(() => { /* Keep UI responsive; a later price/rate change retries. */ })
+      .finally(() => { alertPending.current = false; });
+  }, [u, k, bid, ask, usdToKhr, khrToUsd, alertSettings, serverTelegramConfigured]);
   return <section className="bank-arb-panel" aria-label="Bank FX and cross-market arbitrage">
     <div className="section-heading"><div><span className="section-kicker">BANK FX BRIDGE</span><h2>USD ↔ KHR arbitrage</h2></div><span className="updated-time">Before fees and transfer costs</span></div>
     <p className="bank-arb-intro">Connect a bank FX endpoint for its USD/KHR reference rate, then compare executable USDT P2P prices from both markets. API keys should not be placed in a public URL.</p>
@@ -1410,7 +1433,7 @@ export default function HomePage() {
           <div className="refresh-info"><span className="refresh-clock"><RefreshIcon /></span><span>Auto refresh<br /><b>Every 30 seconds</b></span></div>
         </section>
 
-        <BankArbitragePanel />
+        <BankArbitragePanel alertSettings={alertSettings} serverTelegramConfigured={quotes?.alerts?.telegramConfigured ?? false} />
 
         {blocklistSettings ? (
           <MerchantBlocklistPanel
