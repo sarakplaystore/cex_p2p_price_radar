@@ -378,6 +378,7 @@ function OfferSide({
   blocklist,
   blocklistFull,
   onToggleBlock,
+  onRetry,
 }: {
   side: P2PSide;
   quote: SideQuote | undefined;
@@ -386,6 +387,7 @@ function OfferSide({
   blocklist: MerchantBlocklist;
   blocklistFull: boolean;
   onToggleBlock: (offer: P2POffer) => void;
+  onRetry: () => void;
 }) {
   const [visibleCount, setVisibleCount] = useState(INITIAL_MERCHANT_LIMIT);
   const title = side === "buy" ? "Buy USDT" : "Sell USDT";
@@ -454,7 +456,8 @@ function OfferSide({
         <div className={`empty-state ${quote?.status === "error" ? "is-error" : ""}`}>
           <span className="empty-state-icon">{quote?.status === "error" ? "!" : "—"}</span>
           <p>{quote?.status === "error" ? "Feed unavailable" : quote?.status === "empty" ? quote.message ?? "No ABA Bank ads found" : "Waiting for market data"}</p>
-          <span>{quote?.status === "error" ? "Try refreshing in a moment." : "Only ads that list ABA Bank are shown."}</span>
+          <span>{quote?.status === "error" ? (quote.message || "The exchange did not return a usable response.") : "Only ads that list ABA Bank are shown."}</span>
+          {quote?.status === "error" ? <button className="feed-retry-button" type="button" onClick={onRetry} disabled={loading}>↻ {loading ? "Retrying…" : "Retry this feed"}</button> : null}
         </div>
       )}
     </section>
@@ -842,6 +845,7 @@ function ExchangeCard({
   blocklist,
   blocklistFull,
   onToggleBlock,
+  onRetry,
 }: {
   exchange: (typeof EXCHANGES)[number];
   quote: ExchangeQuote | undefined;
@@ -850,6 +854,7 @@ function ExchangeCard({
   blocklist: MerchantBlocklist;
   blocklistFull: boolean;
   onToggleBlock: (offer: P2POffer) => void;
+  onRetry: () => void;
 }) {
   const isLive = quote?.buy.status === "live" || quote?.sell.status === "live";
   const isError = quote?.buy.status === "error" || quote?.sell.status === "error";
@@ -897,6 +902,7 @@ function ExchangeCard({
           blocklist={blocklist}
           blocklistFull={blocklistFull}
           onToggleBlock={onToggleBlock}
+          onRetry={onRetry}
         />
         <OfferSide
           key={`${exchange.id}-${fiat}-sell`}
@@ -907,6 +913,7 @@ function ExchangeCard({
           blocklist={blocklist}
           blocklistFull={blocklistFull}
           onToggleBlock={onToggleBlock}
+          onRetry={onRetry}
         />
       </div>
     </article>
@@ -1341,10 +1348,11 @@ export default function HomePage() {
                 exchange={exchange}
                 quote={quoteByExchange.get(exchange.id)}
                 fiat={fiat}
-                loading={loading}
+                loading={loading || refreshing}
                 blocklist={activeBlocklist}
                 blocklistFull={blocklistFull}
                 onToggleBlock={toggleBlockedMerchant}
+                onRetry={() => setRefreshKey((value) => value + 1)}
               />
             ))}
           </div>
