@@ -457,7 +457,7 @@ function OfferSide({
           <span className="empty-state-icon">{quote?.status === "error" ? "!" : "—"}</span>
           <p>{quote?.status === "error" ? "Feed unavailable" : quote?.status === "empty" ? quote.message ?? "No ABA Bank ads found" : "Waiting for market data"}</p>
           <span>{quote?.status === "error" ? (quote.message || "The exchange did not return a usable response.") : "Only ads that list ABA Bank are shown."}</span>
-          {quote?.status === "error" ? <button className="feed-retry-button" type="button" onClick={onRetry} disabled={loading}>↻ {loading ? "Retrying…" : "Retry this feed"}</button> : null}
+          {quote?.status === "error" ? <button className="feed-retry-button" type="button" onClick={onRetry} disabled={loading}>↻ {loading ? "Retrying all markets…" : "Retry all markets"}</button> : null}
         </div>
       )}
     </section>
@@ -1066,6 +1066,11 @@ export default function HomePage() {
   const [refreshing, setRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const retryAllMarketsRef = useRef(false);
+  const retryAllMarkets = useCallback(() => {
+    retryAllMarketsRef.current = true;
+    setRefreshKey((value) => value + 1);
+  }, []);
   const [blocklistSettings, setBlocklistSettings] = useState<MerchantBlocklistSettings | null>(null);
   const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
   const [alertDraft, setAlertDraft] = useState<AlertDraft>(() => settingsToDraft(DEFAULT_ALERT_SETTINGS));
@@ -1262,12 +1267,29 @@ export default function HomePage() {
           setQuotes(result as QuotesPayload);
           lastSuccessfulFiat.current = fiat;
         }
+        if (retryAllMarketsRef.current) {
+          const otherFiat: FiatCurrency = fiat === "USD" ? "KHR" : "USD";
+          const otherResponse = await fetch("/api/quotes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              fiat: otherFiat,
+              blocklist: { enabled: blocklistSettings.enabled, merchants: blocklistSettings.merchants },
+              alerts: alertSettings ?? undefined,
+            }),
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          const otherResult = (await otherResponse.json()) as QuotesPayload | { error?: string };
+          if (!otherResponse.ok) throw new Error("error" in otherResult && otherResult.error ? otherResult.error : `Could not load ${otherFiat} market data.`);
+        }
       } catch (error) {
         if (active && !(error instanceof DOMException && error.name === "AbortError")) {
           setFetchError(error instanceof Error ? error.message : "Could not load P2P data.");
         }
       } finally {
         inFlight = false;
+        retryAllMarketsRef.current = false;
         if (active) {
           setLoading(false);
           setRefreshing(false);
@@ -1364,7 +1386,7 @@ export default function HomePage() {
               <span className="alert-link-icon" aria-hidden="true">✈</span>
               <span>Alerts</span>
             </a>
-            <button className="refresh-button" type="button" aria-label={refreshing ? "Refreshing market data" : "Refresh market data"} onClick={() => setRefreshKey((value) => value + 1)} disabled={refreshing}>
+            <button className="refresh-button" type="button" aria-label={refreshing ? "Refreshing market data" : "Refresh market data"} onClick={retryAllMarkets} disabled={refreshing}>
               <RefreshIcon spinning={refreshing} />
               <span>{refreshing ? "Refreshing" : "Refresh"}</span>
             </button>
@@ -1387,7 +1409,7 @@ export default function HomePage() {
                 blocklist={activeBlocklist}
                 blocklistFull={blocklistFull}
                 onToggleBlock={toggleBlockedMerchant}
-                onRetry={() => setRefreshKey((value) => value + 1)}
+                onRetry={retryAllMarkets}
               />
             ))}
           </div>
@@ -1460,7 +1482,7 @@ export default function HomePage() {
           <div className="alert-banner" role="status">
             <span className="alert-symbol">!</span>
             <span>{fetchError} Individual exchange feeds may still be available below.</span>
-            <button type="button" onClick={() => setRefreshKey((value) => value + 1)}>Retry</button>
+            <button type="button" onClick={retryAllMarkets}>Retry all markets</button>
           </div>
         ) : null}
 
