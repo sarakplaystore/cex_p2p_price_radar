@@ -940,6 +940,59 @@ function SummaryCard({
   );
 }
 
+function BankArbitragePanel() {
+  const [apiUrl, setApiUrl] = useState("");
+  const [bankRate, setBankRate] = useState("");
+  const [usdPrice, setUsdPrice] = useState("");
+  const [khrPrice, setKhrPrice] = useState("");
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("bank-fx-settings") ?? "{}");
+      setApiUrl(saved.apiUrl ?? ""); setBankRate(saved.bankRate ?? "");
+      setUsdPrice(saved.usdPrice ?? ""); setKhrPrice(saved.khrPrice ?? "");
+    } catch { /* Ignore invalid browser settings. */ }
+  }, []);
+  const save = (next: Partial<{apiUrl:string; bankRate:string; usdPrice:string; khrPrice:string}>) => {
+    const value = {apiUrl, bankRate, usdPrice, khrPrice, ...next};
+    setApiUrl(value.apiUrl); setBankRate(value.bankRate); setUsdPrice(value.usdPrice); setKhrPrice(value.khrPrice);
+    try { localStorage.setItem("bank-fx-settings", JSON.stringify(value)); } catch { /* storage may be disabled */ }
+  };
+  const loadBankRate = async () => {
+    try {
+      const url = new URL(apiUrl);
+      if (!/^https?:$/.test(url.protocol)) throw new Error("Use an HTTP(S) bank API URL.");
+      setBusy(true); setStatus("Fetching bank exchange rate…");
+      const response = await fetch(url.toString(), {cache:"no-store"});
+      if (!response.ok) throw new Error(`Bank API returned ${response.status}.`);
+      const data = await response.json();
+      const rate = Number(data.usdToKhr ?? data.rate ?? data.usd_khr ?? data.result?.usdToKhr);
+      if (!Number.isFinite(rate) || rate <= 0) throw new Error("API response must include usdToKhr (KHR per USD). Check its CORS settings.");
+      save({bankRate:String(rate)}); setStatus(`Bank rate loaded: ${rate.toLocaleString()} KHR per USD.`);
+    } catch (error) { setStatus(error instanceof Error ? error.message : "Could not read bank API."); }
+    finally { setBusy(false); }
+  };
+  const b=Number(bankRate), u=Number(usdPrice), k=Number(khrPrice);
+  const usdToKhr = b>0&&u>0&&k>0 ? (k/u-b)/b*100 : null;
+  const khrToUsd = b>0&&u>0&&k>0 ? (b*u/k-1)*100 : null;
+  return <section className="bank-arb-panel" aria-label="Bank FX and cross-market arbitrage">
+    <div className="section-heading"><div><span className="section-kicker">BANK FX BRIDGE</span><h2>USD ↔ KHR arbitrage</h2></div><span className="updated-time">Before fees and transfer costs</span></div>
+    <p className="bank-arb-intro">Connect a bank FX endpoint for its USD/KHR reference rate, then compare executable USDT P2P prices from both markets. API keys should not be placed in a public URL.</p>
+    <div className="bank-arb-fields">
+      <label>Bank API URL<input value={apiUrl} onChange={e=>save({apiUrl:e.target.value})} placeholder="https://bank.example/api/fx" /></label>
+      <button type="button" onClick={()=>void loadBankRate()} disabled={busy||!apiUrl}>{busy?"Loading…":"Fetch bank rate"}</button>
+      <label>Bank rate · KHR per USD<input inputMode="decimal" value={bankRate} onChange={e=>save({bankRate:e.target.value})} placeholder="e.g. 4100" /></label>
+      <label>USDT price · USD market<input inputMode="decimal" value={usdPrice} onChange={e=>save({usdPrice:e.target.value})} placeholder="USD per USDT" /></label>
+      <label>USDT price · KHR market<input inputMode="decimal" value={khrPrice} onChange={e=>save({khrPrice:e.target.value})} placeholder="KHR per USDT" /></label>
+    </div>
+    <div className="bank-arb-result"><strong>Buy USDT in USD → sell in KHR:</strong> {usdToKhr===null?"Enter all three rates to calculate":`${usdToKhr>=0?"+":""}${usdToKhr.toFixed(2)}%`}</div>
+    <div className="bank-arb-result"><strong>Buy USDT in KHR → sell in USD:</strong> {khrToUsd===null?"Enter all three rates to calculate":`${khrToUsd>=0?"+":""}${khrToUsd.toFixed(2)}%`}</div>
+    {status?<p className="bank-arb-status" role="status">{status}</p>:null}
+    <small>Indicative calculator only. Confirm both exchange listings and the bank’s actual conversion rate; browser API access requires the bank endpoint to allow CORS. Settings are saved only in this browser.</small>
+  </section>;
+}
+
 export default function HomePage() {
   const [fiat, setFiat] = useState<FiatCurrency>(DEFAULT_FIAT);
   const [quotes, setQuotes] = useState<QuotesPayload | null>(null);
@@ -1312,6 +1365,8 @@ export default function HomePage() {
           <div className="filter-spacer" />
           <div className="refresh-info"><span className="refresh-clock"><RefreshIcon /></span><span>Auto refresh<br /><b>Every 30 seconds</b></span></div>
         </section>
+
+        <BankArbitragePanel />
 
         {blocklistSettings ? (
           <MerchantBlocklistPanel
