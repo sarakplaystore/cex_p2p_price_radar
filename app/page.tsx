@@ -1017,31 +1017,61 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
   const usdToKhr = ask>0&&u>0&&k>0 ? (k/u/ask-1)*100 : null;
   const khrToUsd = bid>0&&u>0&&k>0 ? (bid*u/k-1)*100 : null;
   const alertPending = useRef(false);
-  const alertedDirection = useRef<string | null>(null);
+  const alertedOpportunity = useRef<string | null>(null);
   useEffect(() => {
-    if (!u || !k || !bid || !ask) return;
-    const candidates = [
-      { direction: "usd-to-khr", percent: usdToKhr },
-      { direction: "khr-to-usd", percent: khrToUsd },
-    ].filter((row): row is { direction: string; percent: number } => row.percent !== null && row.percent > 0)
-      .sort((left, right) => right.percent - left.percent);
-    const best = candidates[0];
-    if (!best) { alertedDirection.current = null; return; }
-    if ((!serverTelegramConfigured && !(alertSettings?.botToken && alertSettings?.chatId)) || alertPending.current || alertedDirection.current === best.direction) return;
-    alertPending.current = true;
-    void fetch("/api/alerts/cross-market", {
-      method: "POST", headers: {"Content-Type":"application/json"}, cache:"no-store",
-      body: JSON.stringify({direction:best.direction, percent:best.percent, usdPrice:u, khrPrice:k, bid, ask, settings:alertSettings}),
-    }).then(async response => {
-      const result = await response.json();
-      if (result.sent) { alertedDirection.current = best.direction; setStatus(`Telegram alert sent for ${best.direction === "usd-to-khr" ? "USD → KHR" : "KHR → USD"} opportunity.`); }
-      else if (!result.belowThreshold && result.error) setStatus(result.error);
-    }).catch(() => { /* Keep UI responsive; a later price/rate change retries. */ })
-      .finally(() => { alertPending.current = false; });
-  }, [u, k, bid, ask, usdToKhr, khrToUsd, alertSettings, serverTelegramConfigured]);
+    if (!bid || !ask) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const checkMarkets = async () => {
+      try {
+        const getMarket = async (fiat: FiatCurrency): Promise<QuotesPayload> => {
+          const response = await fetch("/api/quotes", {
+            method:"POST", headers:{"Content-Type":"application/json"}, cache:"no-store",
+            body:JSON.stringify({fiat}),
+          });
+          if (!response.ok) throw new Error(`Could not refresh ${fiat} P2P market.`);
+          return response.json() as Promise<QuotesPayload>;
+        };
+        const [usdMarket,khrMarket] = await Promise.all([getMarket("USD"),getMarket("KHR")]);
+        if (stopped) return;
+        type Price = { price:number; exchange:string; merchant:string };
+        const best = (market:QuotesPayload, side:"buy"|"sell"):Price|null => {
+          const offers = market.exchanges.flatMap(row => {
+            const quote = row[side];
+            return quote.status === "live" ? quote.offers : [];
+          });
+          offers.sort((a,b)=>side === "buy" ? a.price-b.price : b.price-a.price);
+          const offer=offers[0];
+          return offer ? {price:offer.price,exchange:offer.exchange,merchant:offer.merchantName} : null;
+        };
+        const usdBuy=best(usdMarket,"buy"), usdSell=best(usdMarket,"sell");
+        const khrBuy=best(khrMarket,"buy"), khrSell=best(khrMarket,"sell");
+        const candidates = [
+          usdBuy&&khrSell ? {direction:"usd-to-khr",percent:(khrSell.price/usdBuy.price/ask-1)*100,buy:usdBuy,sell:khrSell} : null,
+          khrBuy&&usdSell ? {direction:"khr-to-usd",percent:(bid*usdSell.price/khrBuy.price-1)*100,buy:khrBuy,sell:usdSell} : null,
+        ].filter((item): item is NonNullable<typeof item> => item !== null && item.percent > 0)
+          .sort((a,b)=>b.percent-a.percent);
+        const opportunity=candidates[0];
+        if (!opportunity) { alertedOpportunity.current=null; return; }
+        const key=`${opportunity.direction}:${opportunity.buy.exchange}:${opportunity.sell.exchange}`;
+        if ((!serverTelegramConfigured && !(alertSettings?.botToken && alertSettings?.chatId)) || alertPending.current || alertedOpportunity.current===key) return;
+        alertPending.current=true;
+        const response=await fetch("/api/alerts/cross-market",{
+          method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",
+          body:JSON.stringify({direction:opportunity.direction,percent:opportunity.percent,bid,ask,usdPrice:usdBuy?.price??usdSell?.price,khrPrice:khrBuy?.price??khrSell?.price,buyExchange:opportunity.buy.exchange,sellExchange:opportunity.sell.exchange,buyMerchant:opportunity.buy.merchant,sellMerchant:opportunity.sell.merchant,settings:alertSettings}),
+        });
+        const result=await response.json();
+        if (result.sent) { alertedOpportunity.current=key; setStatus(`Telegram: ${opportunity.buy.exchange} → ${opportunity.sell.exchange} cross-market opportunity sent.`); }
+        else if (!result.belowThreshold && result.error) setStatus(result.error);
+      } catch (error) { if (!stopped) setStatus(error instanceof Error?error.message:"Failed to check both P2P markets."); }
+      finally { alertPending.current=false; if (!stopped) timer=window.setTimeout(checkMarkets,30_000); }
+    };
+    void checkMarkets();
+    return () => { stopped=true; if(timer) window.clearTimeout(timer); };
+  }, [bid,ask,alertSettings,serverTelegramConfigured]);
   return <section className="bank-arb-panel" aria-label="Bank FX and cross-market arbitrage">
     <div className="section-heading"><div><span className="section-kicker">BANK FX BRIDGE</span><h2>USD ↔ KHR arbitrage</h2></div><span className="updated-time">Before fees and transfer costs</span></div>
-    <p className="bank-arb-intro">Connect a bank FX endpoint for its USD/KHR reference rate, then compare executable USDT P2P prices from both markets. API keys should not be placed in a public URL.</p>
+    <p className="bank-arb-intro">Live monitor checks USD and KHR USDT buy/sell ads across all CEXs every 30 seconds and alerts Telegram when the bank-adjusted gap clears your arbitrage threshold. The manual price fields below are for the on-screen calculator. API keys should not be placed in a public URL.</p>
     <div className="bank-arb-fields">
       <label>Bank API URL<input value={apiUrl} onChange={e=>save({apiUrl:e.target.value})} placeholder="https://bank.example/api/fx" /></label>
       <button type="button" onClick={()=>void loadBankRate()} disabled={busy||!apiUrl}>{busy?"Fetching…":"Fetch and save"}</button>
