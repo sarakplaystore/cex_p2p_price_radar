@@ -942,6 +942,8 @@ function SummaryCard({
 
 function BankArbitragePanel() {
   const [apiUrl, setApiUrl] = useState("");
+  const [pollSeconds, setPollSeconds] = useState("0");
+  const [randomSeconds, setRandomSeconds] = useState("0");
   const [bankRate, setBankRate] = useState("");
   const [usdPrice, setUsdPrice] = useState("");
   const [khrPrice, setKhrPrice] = useState("");
@@ -952,14 +954,16 @@ function BankArbitragePanel() {
       const saved = JSON.parse(localStorage.getItem("bank-fx-settings") ?? "{}");
       setApiUrl(saved.apiUrl ?? ""); setBankRate(saved.bankRate ?? "");
       setUsdPrice(saved.usdPrice ?? ""); setKhrPrice(saved.khrPrice ?? "");
+      setPollSeconds(saved.pollSeconds ?? "0"); setRandomSeconds(saved.randomSeconds ?? "0");
     } catch { /* Ignore invalid browser settings. */ }
   }, []);
-  const save = (next: Partial<{apiUrl:string; bankRate:string; usdPrice:string; khrPrice:string}>) => {
-    const value = {apiUrl, bankRate, usdPrice, khrPrice, ...next};
+  const save = (next: Partial<{apiUrl:string; bankRate:string; usdPrice:string; khrPrice:string; pollSeconds:string; randomSeconds:string}>) => {
+    const value = {apiUrl, bankRate, usdPrice, khrPrice, pollSeconds, randomSeconds, ...next};
     setApiUrl(value.apiUrl); setBankRate(value.bankRate); setUsdPrice(value.usdPrice); setKhrPrice(value.khrPrice);
+    setPollSeconds(value.pollSeconds); setRandomSeconds(value.randomSeconds);
     try { localStorage.setItem("bank-fx-settings", JSON.stringify(value)); } catch { /* storage may be disabled */ }
   };
-  const loadBankRate = async () => {
+  const loadBankRate = useCallback(async () => {
     try {
       const url = new URL(apiUrl);
       if (!/^https?:$/.test(url.protocol)) throw new Error("Use an HTTP(S) bank API URL.");
@@ -969,10 +973,28 @@ function BankArbitragePanel() {
       const data = await response.json();
       const rate = Number(data.usdToKhr ?? data.rate ?? data.usd_khr ?? data.result?.usdToKhr);
       if (!Number.isFinite(rate) || rate <= 0) throw new Error("API response must include usdToKhr (KHR per USD). Check its CORS settings.");
-      save({bankRate:String(rate)}); setStatus(`Bank rate loaded: ${rate.toLocaleString()} KHR per USD.`);
+      setBankRate(String(rate));
+      try { const stored = JSON.parse(localStorage.getItem("bank-fx-settings") ?? "{}"); localStorage.setItem("bank-fx-settings", JSON.stringify({...stored, apiUrl, bankRate:String(rate)})); } catch { /* browser storage may be disabled */ }
+      setStatus(`Bank rate loaded: ${rate.toLocaleString()} KHR per USD · ${new Date().toLocaleTimeString()}.`);
     } catch (error) { setStatus(error instanceof Error ? error.message : "Could not read bank API."); }
     finally { setBusy(false); }
-  };
+  }, [apiUrl]);
+  useEffect(() => {
+    const every = Math.max(0, Number(pollSeconds) || 0);
+    if (!apiUrl || every < 1) return;
+    let timer: number;
+    let cancelled = false;
+    const schedule = () => {
+      const jitter = Math.max(0, Number(randomSeconds) || 0);
+      const delay = (every + Math.random() * jitter) * 1000;
+      timer = window.setTimeout(async () => {
+        await loadBankRate();
+        if (!cancelled) schedule();
+      }, delay);
+    };
+    schedule();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [apiUrl, pollSeconds, randomSeconds, loadBankRate]);
   const b=Number(bankRate), u=Number(usdPrice), k=Number(khrPrice);
   const usdToKhr = b>0&&u>0&&k>0 ? (k/u-b)/b*100 : null;
   const khrToUsd = b>0&&u>0&&k>0 ? (b*u/k-1)*100 : null;
@@ -982,6 +1004,8 @@ function BankArbitragePanel() {
     <div className="bank-arb-fields">
       <label>Bank API URL<input value={apiUrl} onChange={e=>save({apiUrl:e.target.value})} placeholder="https://bank.example/api/fx" /></label>
       <button type="button" onClick={()=>void loadBankRate()} disabled={busy||!apiUrl}>{busy?"Loading…":"Fetch bank rate"}</button>
+      <label>Auto-fetch every · seconds<input type="number" min="0" step="1" inputMode="numeric" value={pollSeconds} onChange={e=>save({pollSeconds:e.target.value})} placeholder="0 = off" /></label>
+      <label>Random extra delay · seconds<input type="number" min="0" step="1" inputMode="numeric" value={randomSeconds} onChange={e=>save({randomSeconds:e.target.value})} placeholder="0 = none" /></label>
       <label>Bank rate · KHR per USD<input inputMode="decimal" value={bankRate} onChange={e=>save({bankRate:e.target.value})} placeholder="e.g. 4100" /></label>
       <label>USDT price · USD market<input inputMode="decimal" value={usdPrice} onChange={e=>save({usdPrice:e.target.value})} placeholder="USD per USDT" /></label>
       <label>USDT price · KHR market<input inputMode="decimal" value={khrPrice} onChange={e=>save({khrPrice:e.target.value})} placeholder="KHR per USDT" /></label>
