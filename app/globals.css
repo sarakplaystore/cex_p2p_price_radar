@@ -33,13 +33,13 @@ button, a { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .32); outline-offset: 3px; }
 
-.app-shell { min-height: 100vh; position: relative; overflow: hidden; }
+.app-shell { min-height: 100vh; position: relative; overflow: clip; }
 .ambient { position: absolute; pointer-events: none; z-index: 0; border-radius: 50%; filter: blur(1px); }
 .ambient-one { width: 650px; height: 650px; top: -410px; right: -230px; background: radial-gradient(circle, rgba(10, 168, 127, .055), transparent 70%); }
 .ambient-two { width: 420px; height: 420px; top: 1050px; left: -310px; background: radial-gradient(circle, rgba(242, 184, 41, .055), transparent 70%); }
 .page-container { width: min(1440px, calc(100% - 72px)); margin: 0 auto; position: relative; z-index: 1; }
 
-.topbar { height: 88px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(11, 34, 44, .08); }
+.topbar { height: 88px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(11, 34, 44, .08); position: sticky; top: 0; z-index: 10; background: rgba(244, 247, 247, .94); backdrop-filter: blur(14px); }
 .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink-strong); text-decoration: none; }
 .brand-symbol { width: 36px; height: 36px; border-radius: 11px; background: linear-gradient(145deg, #0db789, #078c71); display: grid; place-items: center; position: relative; box-shadow: 0 5px 12px rgba(9, 156, 117, .18); }
 .brand-symbol::before, .brand-symbol::after, .brand-symbol span { content: ''; display: block; position: absolute; border: 1.6px solid rgba(255,255,255,.9); border-radius: 50%; }
@@ -51,6 +51,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .brand-copy strong span { color: #0c9c78; margin-left: 4px; }
 .brand-copy small { font-size: 8px; color: #7f8d94; font-weight: 700; letter-spacing: .17em; }
 .topbar-right { display: flex; align-items: center; gap: 20px; }
+.topbar-fiat-switch { flex: 0 0 auto; }
+.topbar-fiat-switch button { min-width: 39px; }
 .feed-status { display: inline-flex; align-items: center; gap: 8px; color: #73818a; font-size: 11px; font-weight: 600; }
 .feed-indicator, .state-dot, .updated-dot { display: inline-block; width: 7px; height: 7px; background: #bdc6ca; border-radius: 50%; }
 .feed-on .feed-indicator { background: #0eae80; box-shadow: 0 0 0 4px rgba(14, 174, 128, .1); }
@@ -325,6 +327,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
   .feed-status { display: none; }
   .topbar-right { gap: 8px; }
   .refresh-button, .alert-link-button { height: 34px; padding: 0 10px; }
+  .topbar-fiat-switch { padding: 2px; }
+  .topbar-fiat-switch button { min-width: 34px; padding: 5px 7px; font-size: 9px; }
   .hero { min-height: 260px; padding: 32px 27px; margin-top: 20px; }
   .hero-aside { width: 230px; margin-right: -18px; opacity: .75; transform: scale(.83); transform-origin: center right; }
   .hero-copy { max-width: 430px; }
@@ -354,8 +358,16 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 
 @media (max-width: 520px) {
   .page-container { width: calc(100% - 24px); }
-  .brand-copy small { font-size: 7px; }
+  .brand-copy small { display: none; }
   .brand-copy strong { font-size: 11px; }
+  .brand { gap: 7px; }
+  .brand-symbol { width: 28px; height: 28px; }
+  .brand-symbol::before { width: 15px; height: 15px; }
+  .brand-symbol::after { width: 6px; height: 6px; }
+  .brand-symbol span { width: 21px; height: 21px; }
+  .topbar-right { gap: 5px; }
+  .alert-link-button > span:last-child, .refresh-button > span:last-child { display: none; }
+  .alert-link-button, .refresh-button { width: 34px; padding: 0; }
   .hero { min-height: 258px; padding: 30px 22px; align-items: flex-start; }
   .hero-copy { max-width: 100%; position: relative; z-index: 2; }
   .hero h1 { font-size: 34px; }
