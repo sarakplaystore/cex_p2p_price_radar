@@ -1236,11 +1236,16 @@ export default function HomePage() {
               <span className="feed-indicator" />
               <span>{visibleQuotes ? `${liveSides} / ${EXCHANGES.length * 2} feeds live` : "Connecting to markets"}</span>
             </div>
+            <div className="fiat-switch topbar-fiat-switch" role="group" aria-label="Switch fiat market">
+              {(["USD", "KHR"] as const).map((currency) => (
+                <button key={currency} type="button" className={fiat === currency ? "selected" : ""} aria-pressed={fiat === currency} onClick={() => setFiat(currency)}>{currency}</button>
+              ))}
+            </div>
             <a className="alert-link-button" href="#telegram-alerts" aria-label="Telegram alert settings">
               <span className="alert-link-icon" aria-hidden="true">✈</span>
               <span>Alerts</span>
             </a>
-            <button className="refresh-button" type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={refreshing}>
+            <button className="refresh-button" type="button" aria-label={refreshing ? "Refreshing market data" : "Refresh market data"} onClick={() => setRefreshKey((value) => value + 1)} disabled={refreshing}>
               <RefreshIcon spinning={refreshing} />
               <span>{refreshing ? "Refreshing" : "Refresh"}</span>
             </button>
