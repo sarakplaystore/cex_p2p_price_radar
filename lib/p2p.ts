@@ -38,6 +38,8 @@ export interface SideQuote {
   message?: string;
   /** Ads dropped because their merchant is blocked, so the UI can say so. */
   hiddenByBlocklist?: number;
+  /** The distinct blocklist entries behind that count, so the UI can name them and offer an unblock. */
+  hiddenMerchants?: BlockedMerchant[];
 }
 
 export interface ExchangeQuote {
@@ -431,6 +433,60 @@ function toCompiledBlocklist(
 export function merchantBlocklistIsEmpty(blocked: MerchantBlocklist | MerchantBlocklistInput): boolean {
   const blocklist = toCompiledBlocklist(blocked);
   return blocklist.nameKeys.length === 0 && blocklist.idKeys.length === 0;
+}
+
+/**
+ * Second pass in the browser, so changing the blocklist hides or reveals a
+ * merchant at once instead of waiting for the next refresh. The server applies
+ * the same list before ranking and reports how many ads it dropped; this keeps
+ * that count, adds whatever this pass removed, and names the blocklist entries
+ * responsible so the note can offer an unblock button per merchant.
+ */
+export function hideBlockedOffers(quote: SideQuote, blocklist: MerchantBlocklist): SideQuote {
+  if (quote.status !== "live" || merchantBlocklistIsEmpty(blocklist)) return quote;
+  const offers = quote.offers.filter((offer) => !isOfferBlocked(offer, blocklist));
+  if (offers.length === quote.offers.length) return quote;
+
+  const hiddenByBlocklist = (quote.hiddenByBlocklist ?? 0) + quote.offers.length - offers.length;
+  const hiddenMerchants = collectHiddenMerchants(
+    [...(quote.hiddenMerchants ?? []), ...quote.offers],
+    blocklist,
+  );
+  return offers.length > 0
+    ? { ...quote, offers, hiddenByBlocklist, hiddenMerchants }
+    : {
+        status: "empty",
+        offers: [],
+        hiddenByBlocklist,
+        hiddenMerchants,
+        message: `${hiddenByBlocklist} ABA ad${hiddenByBlocklist === 1 ? "" : "s"} ${hiddenByBlocklist === 1 ? "is" : "are"} hidden by your merchant blocklist.`,
+      };
+}
+
+/**
+ * Distinct blocklist entries hiding anything in `hidden` — either merchants the
+ * server already reported, or offers still present in `quote.offers` that this
+ * pass is about to drop. Deduplicated by the stable blocklist key, so the same
+ * merchant never gets two unblock chips.
+ */
+function collectHiddenMerchants(
+  hidden: readonly (BlockedMerchant | P2POffer)[],
+  blocklist: MerchantBlocklist,
+): BlockedMerchant[] {
+  const byKey = new Map<string, BlockedMerchant>();
+  const add = (merchant: BlockedMerchant) => {
+    const key = blockedMerchantKey(merchant);
+    if (key) byKey.set(key, merchant);
+  };
+  for (const entry of hidden) {
+    if ("price" in entry) {
+      const blocker = findBlockingMerchant(entry, blocklist.merchants);
+      if (blocker) add(blocker);
+    } else {
+      add(entry);
+    }
+  }
+  return [...byKey.values()];
 }
 
 /**

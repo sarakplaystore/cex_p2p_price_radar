@@ -23,6 +23,7 @@ import {
   EXCHANGES,
   findBlockedMerchant,
   findBlockingMerchant,
+  hideBlockedOffers,
   isBlockableMerchantName,
   isMerchantBlocked,
   isOfferBlocked,
@@ -35,6 +36,7 @@ import {
   removeBlockedMerchant,
   type P2POffer,
   type QuotesPayload,
+  type SideQuote,
 } from "../lib/p2p";
 
 function offer(overrides: Partial<P2POffer> = {}): P2POffer {
@@ -290,6 +292,8 @@ test("blocked ads are counted before ranking so a side can say why it is empty",
   const blocked = await loadSideQuote("binance", "buy", "USD", ["KingXchanger001"]);
   assert.deepEqual(blocked.offers.map((item) => item.merchantName), ["Honest Trader"]);
   assert.equal(blocked.hiddenByBlocklist, 1);
+  // The count arrives with the name behind it, so the dashboard can offer an unblock.
+  assert.deepEqual(blocked.hiddenMerchants, [{ name: "KingXchanger001", ids: [] }]);
 
   const emptied = await loadSideQuote("binance", "buy", "USD", [
     { name: "", ids: [{ exchange: "binance", merchantId: "BN-8" }] },
@@ -298,10 +302,60 @@ test("blocked ads are counted before ranking so a side can say why it is empty",
   assert.equal(emptied.status, "empty");
   assert.equal(emptied.hiddenByBlocklist, 2);
   assert.match(emptied.message ?? "", /hidden by your merchant blocklist/);
+  assert.equal(emptied.hiddenMerchants?.length, 2);
+  assert.ok(emptied.hiddenMerchants?.some((merchant) => merchant.name === "KingXchanger001"));
+  assert.ok(emptied.hiddenMerchants?.some((merchant) => merchant.ids.some((id) => id.merchantId === "BN-8")));
 
   const unfiltered = await loadSideQuote("binance", "buy", "USD", []);
   assert.equal(unfiltered.hiddenByBlocklist, 0);
   assert.equal(unfiltered.offers.length, 2);
+  assert.equal(unfiltered.hiddenMerchants, undefined);
+});
+
+test("the browser pass keeps the server's hidden names and adds the ones it drops itself", () => {
+  const blocklist = compileMerchantBlocklist([
+    "KingXchanger001",
+    { name: "", ids: [{ exchange: "binance", merchantId: "merchant-2" }] },
+  ]);
+  const eligible = offer({ id: "ad-ok", merchantName: "Honest Trader", merchantId: "merchant-9" });
+  const hiddenByName = offer({ id: "ad-king", merchantName: "King-Xchanger 001", merchantId: "merchant-1" });
+  const hiddenById = offer({ id: "ad-id", merchantName: "Renamed Trader", merchantId: "merchant-2" });
+
+  // The server already dropped one ad and named its entry: the client pass
+  // keeps that name and adds whatever it removes on top.
+  const serverFiltered: SideQuote = {
+    status: "live",
+    offers: [eligible, hiddenById],
+    hiddenByBlocklist: 1,
+    hiddenMerchants: [{ name: "KingXchanger001", ids: [] }],
+  };
+  const merged = hideBlockedOffers(serverFiltered, blocklist);
+  assert.equal(merged.status, "live");
+  assert.equal(merged.hiddenByBlocklist, 2);
+  assert.equal(merged.offers.length, 1);
+  assert.equal(merged.offers[0]?.merchantName, "Honest Trader");
+  assert.deepEqual(
+    merged.hiddenMerchants?.map((merchant) => merchant.name || "id-only"),
+    ["KingXchanger001", "id-only"],
+  );
+
+  // A side that empties out keeps the names alongside the message.
+  const emptied = hideBlockedOffers({ status: "live", offers: [hiddenByName, hiddenById] }, blocklist);
+  assert.equal(emptied.status, "empty");
+  assert.equal(emptied.hiddenByBlocklist, 2);
+  assert.match(emptied.message ?? "", /hidden by your merchant blocklist/);
+  assert.equal(emptied.hiddenMerchants?.length, 2);
+
+  // Nothing hidden, or block mode compiled to an empty list: untouched quote.
+  const serverNamesOnly: SideQuote = {
+    status: "live",
+    offers: [eligible],
+    hiddenByBlocklist: 1,
+    hiddenMerchants: [{ name: "KingXchanger001", ids: [] }],
+  };
+  assert.equal(hideBlockedOffers(serverNamesOnly, blocklist), serverNamesOnly);
+  const noBlocklist = compileMerchantBlocklist([]);
+  assert.equal(hideBlockedOffers({ status: "live", offers: [hiddenByName] }, noBlocklist).hiddenMerchants, undefined);
 });
 
 /**
@@ -397,6 +451,12 @@ test("the API blocks one merchant on all four exchanges from a single name", () 
       assert.equal(exchange.buy.status, "empty", exchange.id);
       assert.equal(exchange.sell.status, "empty", exchange.id);
       assert.equal(exchange.buy.hiddenByBlocklist, 2, exchange.id);
+      // Each side's count ships with the blocklist entries behind it.
+      assert.deepEqual(
+        exchange.buy.hiddenMerchants?.map((merchant) => merchant.name),
+        ["CoinChanger88", "coin changer 89"],
+        exchange.id,
+      );
       assert.equal(exchange.arbitrage, null, exchange.id);
     }
     assert.deepEqual(blocked.blocklist?.merchants.map((merchant) => merchant.name), [
@@ -421,6 +481,11 @@ test("the API blocks one merchant on all four exchanges from a single name", () 
       assert.equal(exchange.buy.offers.length, 1, exchange.id);
       assert.equal(exchange.buy.offers[0]?.price, 1.001, exchange.id);
       assert.equal(exchange.buy.hiddenByBlocklist, 1, exchange.id);
+      assert.deepEqual(
+        exchange.buy.hiddenMerchants?.map((merchant) => merchant.name),
+        ["CoinChanger88"],
+        exchange.id,
+      );
       assert.equal(exchange.sell.status, "live", exchange.id);
       assert.equal(exchange.arbitrage?.opportunity, false, exchange.id);
     }
@@ -445,6 +510,9 @@ test("the API reads the browser cookie when the request carries no list, and blo
       assert.equal(exchange.buy.status, anchored ? "empty" : "live", exchange.id);
       assert.equal(exchange.sell.status, anchored ? "empty" : "live", exchange.id);
       assert.equal(exchange.buy.hiddenByBlocklist, anchored ? 2 : 1, exchange.id);
+      // One entry hides both OKX ads (name plus ID anchor); elsewhere only the name applies.
+      assert.equal(exchange.buy.hiddenMerchants?.length, 1, exchange.id);
+      assert.equal(exchange.buy.hiddenMerchants?.[0]?.name, "CoinChanger88", exchange.id);
     }
 
     const off = await payloadOf(
