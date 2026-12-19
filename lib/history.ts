@@ -7,11 +7,19 @@ export const HISTORY_VERSION = 1;
 export const HISTORY_MAX_SAMPLES = 12_000;
 /** Samples older than this are dropped on every write. */
 export const HISTORY_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
-/** Per fiat: no two samples closer together than this, however often the page re-renders. */
-export const HISTORY_MIN_GAP_MS = 20_000;
-/** Full-resolution window: everything newer is stored sample by sample. */
-export const HISTORY_FULL_TIER_MS = 24 * 60 * 60 * 1000;
-/** Between 24 hours and 7 days old, samples merge into 5-minute buckets. */
+/**
+ * Per fiat: no two samples closer together than this, however often the page
+ * re-renders. Sits under the 7-second dashboard refresh so normal jitter can
+ * never push a scheduled sample outside the gap and lose it.
+ */
+export const HISTORY_MIN_GAP_MS = 5_000;
+/**
+ * Full-resolution window: everything newer is stored sample by sample.
+ * Six hours — at the 7-second cadence a full day of exact rows would exceed
+ * the 12,000-sample cap on its own and push older history out.
+ */
+export const HISTORY_FULL_TIER_MS = 6 * 60 * 60 * 1000;
+/** Between 6 hours and 7 days old, samples merge into 5-minute buckets. */
 export const HISTORY_MID_TIER_MS = 7 * 24 * 60 * 60 * 1000;
 export const HISTORY_MID_BUCKET_MS = 5 * 60 * 1000;
 /** Beyond 7 days, 30-minute buckets keep two months of history in a few thousand rows. */

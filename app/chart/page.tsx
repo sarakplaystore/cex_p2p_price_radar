@@ -253,7 +253,7 @@ export default function ChartPage() {
     const interval = window.setInterval(() => {
       void refresh();
       setTick(Date.now());
-    }, 15_000);
+    }, 7_000);
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === HISTORY_STORAGE_KEY) void refresh();
     };
@@ -538,7 +538,7 @@ export default function ChartPage() {
               {adPosition === 1
                 ? "Best ABA Bank ad per exchange"
                 : `${ordinal(adPosition)}-ranked ABA Bank ad per exchange`}
-              , recorded from the dashboard every 30 seconds and saved in this browser — or, if you connect one,
+              , recorded from the dashboard every 7 seconds and saved in this browser — or, if you connect one,
               an optional SQL database — for later analysis.{" "}
               {SIDES.find((entry) => entry.key === side)?.hint(adPosition)}.
             </p>
@@ -629,7 +629,7 @@ export default function ChartPage() {
               </strong>
               <span>
                 {fiatSamples.length === 0
-                  ? "Open the Dashboard and leave it running — it saves a sample on every 30-second refresh."
+                  ? "Open the Dashboard and leave it running — it saves a sample on every 7-second refresh."
                   : emptyMessage ?? "Pick another range or series."}
               </span>
             </div>

@@ -148,7 +148,7 @@ async function createQuotesResponse(
     fiat,
     paymentMethod: "ABA Bank",
     updatedAt: new Date().toISOString(),
-    refreshAfterSeconds: 30,
+    refreshAfterSeconds: 7,
     exchanges: exchangeQuotes,
     blocklist: { enabled: blocklist.enabled, merchants: blockedMerchants },
     alerts: alertStatus(priceMoveConfig, alertConfig, browserAlertSettings),
