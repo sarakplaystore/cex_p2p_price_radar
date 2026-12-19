@@ -38,6 +38,10 @@ export interface HistoryBackend {
   read(options: HistoryReadOptions): Promise<HistorySample[]>;
   /** Drop every stored sample (the chart's Clear history button). */
   clear(): Promise<void>;
+  /** Read a short preference (e.g. the tracked-ad position); null when absent. */
+  getPref(key: string): Promise<string | null>;
+  /** Upsert a short preference. */
+  setPref(key: string, value: string): Promise<void>;
   close(): Promise<void> | void;
 }
 
@@ -53,6 +57,19 @@ const CREATE_TABLE_SQL = `
 `;
 const CREATE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${TABLE}_t ON ${TABLE} (t)`;
 const CREATE_FIAT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${TABLE}_fiat ON ${TABLE} (fiat, t)`;
+
+/**
+ * Small key/value preferences stored alongside the samples — today the
+ * tracked-ad position, so a new browser records the same ad as before.
+ * VARCHAR key (not TEXT) because MySQL needs a length-bounded primary key.
+ */
+const PREFS_TABLE = "p2p_history_prefs";
+const CREATE_PREFS_SQL = `
+  CREATE TABLE IF NOT EXISTS ${PREFS_TABLE} (
+    k VARCHAR(64) NOT NULL PRIMARY KEY,
+    v TEXT NOT NULL
+  )
+`;
 
 function rowToSample(row: { t: unknown; fiat: unknown; buy: unknown; sell: unknown; n: unknown }): HistorySample | null {
   const t = Number(row.t);
@@ -98,6 +115,7 @@ async function createSqliteBackend(settings: HistoryBackendSettings): Promise<Sq
   db.exec(CREATE_TABLE_SQL);
   db.exec(CREATE_INDEX_SQL);
   db.exec(CREATE_FIAT_INDEX_SQL);
+  db.exec(CREATE_PREFS_SQL);
 
   const insert = db.prepare(
     `INSERT INTO ${TABLE} (t, fiat, buy, sell, n) VALUES (${placeholders("sqlite", 5)})`,
@@ -113,6 +131,9 @@ async function createSqliteBackend(settings: HistoryBackendSettings): Promise<Sq
   const selectSince = db.prepare(`SELECT t, fiat, buy, sell, n FROM ${TABLE} WHERE t >= ? ORDER BY t`);
   const deleteAll = db.prepare(`DELETE FROM ${TABLE}`);
   const countAll = db.prepare(`SELECT COUNT(*) AS n FROM ${TABLE}`);
+  const selectPref = db.prepare(`SELECT v FROM ${PREFS_TABLE} WHERE k = ?`);
+  const deletePref = db.prepare(`DELETE FROM ${PREFS_TABLE} WHERE k = ?`);
+  const insertPref = db.prepare(`INSERT INTO ${PREFS_TABLE} (k, v) VALUES (?, ?)`);
 
   return {
     kind: "sqlite",
@@ -145,6 +166,15 @@ async function createSqliteBackend(settings: HistoryBackendSettings): Promise<Sq
     async clear() {
       deleteAll.run();
     },
+    async getPref(key) {
+      const row = selectPref.get(key) as { v: unknown } | undefined;
+      return row ? String(row.v) : null;
+    },
+    async setPref(key, value) {
+      // Delete + insert instead of an upsert: the syntax differs per driver.
+      deletePref.run(key);
+      insertPref.run(key, value);
+    },
     close() {
       db.close();
     },
@@ -172,6 +202,7 @@ async function createPostgresBackend(settings: HistoryBackendSettings): Promise<
       await query(CREATE_TABLE_SQL);
       await query(CREATE_INDEX_SQL);
       await query(CREATE_FIAT_INDEX_SQL);
+      await query(CREATE_PREFS_SQL);
       await query(`SELECT 1`);
     },
     async append(samples, now) {
@@ -209,6 +240,14 @@ async function createPostgresBackend(settings: HistoryBackendSettings): Promise<
     async clear() {
       await query(`DELETE FROM ${TABLE}`);
     },
+    async getPref(key) {
+      const rows = await query(`SELECT v FROM ${PREFS_TABLE} WHERE k = $1`, [key]);
+      return rows.rows[0] ? String(rows.rows[0].v) : null;
+    },
+    async setPref(key, value) {
+      await query(`DELETE FROM ${PREFS_TABLE} WHERE k = $1`, [key]);
+      await query(`INSERT INTO ${PREFS_TABLE} (k, v) VALUES ($1, $2)`, [key, value]);
+    },
     async close() {
       await pool.end();
     },
@@ -228,6 +267,7 @@ async function createMysqlBackend(settings: HistoryBackendSettings): Promise<His
   await query(CREATE_TABLE_SQL);
   await query(CREATE_INDEX_SQL);
   await query(CREATE_FIAT_INDEX_SQL);
+  await query(CREATE_PREFS_SQL);
 
   return {
     async test() {
@@ -269,6 +309,15 @@ async function createMysqlBackend(settings: HistoryBackendSettings): Promise<His
     },
     async clear() {
       await query(`DELETE FROM ${TABLE}`);
+    },
+    async getPref(key) {
+      const result = await query(`SELECT v FROM ${PREFS_TABLE} WHERE k = ?`, [key]);
+      const rows = result[0] as Array<{ v: unknown }>;
+      return rows[0] ? String(rows[0].v) : null;
+    },
+    async setPref(key, value) {
+      await query(`DELETE FROM ${PREFS_TABLE} WHERE k = ?`, [key]);
+      await query(`INSERT INTO ${PREFS_TABLE} (k, v) VALUES (?, ?)`, [key, value]);
     },
     async close() {
       await connection.end();

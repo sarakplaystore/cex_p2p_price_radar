@@ -7,10 +7,10 @@ import { EXCHANGES } from "../lib/p2p";
 const rowsByPage = [
   Array.from({ length: 20 }, (_, i) => ({ id: `other-${i}`, nickName: `Bank ${i}`, price: "1.3", aba: false })),
   [
-    { id: "first", nickName: "Trader A", price: "1.2", aba: true },
-    { id: "duplicate", nickName: "Trader A", price: "1.1", aba: true },
+    { id: "first", nickName: "Trader A", price: "1.02", aba: true },
+    { id: "duplicate", nickName: "Trader A", price: "1.015", aba: true },
   ],
-  [{ id: "next", nickName: "Trader B", price: "1.0", aba: true }],
+  [{ id: "next", nickName: "Trader B", price: "1.01", aba: true }],
 ];
 
 for (const { id: exchange } of EXCHANGES) {

@@ -14,6 +14,7 @@ import {
 } from "@/lib/price-alerts";
 import { readBlocklistSettings, readMerchantBlocklistCookie, type MerchantBlocklistSettings } from "@/lib/blocklist";
 import { loadSideQuote } from "@/lib/exchanges";
+import { readAdPositionCookie } from "@/lib/history";
 import {
   DEFAULT_BLOCKED_MERCHANTS,
   DEFAULT_FIAT,
@@ -104,6 +105,8 @@ async function createQuotesResponse(
   requestedFiatValue: unknown,
   blocklist: MerchantBlocklistSettings,
   browserAlertSettings: AlertSettings | null = null,
+  /** Tracked ad position from the browser cookie; price-move alerts watch it. */
+  adPosition?: number,
 ) {
   const requestedFiat =
     typeof requestedFiatValue === "string" ? requestedFiatValue.toUpperCase() : DEFAULT_FIAT;
@@ -157,7 +160,7 @@ async function createQuotesResponse(
     await Promise.all([
       notifyArbitrageOpportunities(exchangeQuotes, fiat, { config: alertConfig }).catch(() => undefined),
       priceMoveConfig.enabled
-        ? notifyPriceMovements(exchangeQuotes, fiat, { config: priceMoveConfig }).catch(() => undefined)
+        ? notifyPriceMovements(exchangeQuotes, fiat, { config: priceMoveConfig, adPosition }).catch(() => undefined)
         : undefined,
     ]);
   };
@@ -184,10 +187,10 @@ export async function GET(request: Request) {
     if (!Array.isArray(parsed) && !isRecord(parsed)) {
       return blocklistError("The blocked merchant list must be an array.");
     }
-    return createQuotesResponse(searchParams.get("fiat"), toBlocklistSettings(parsed), null);
+    return createQuotesResponse(searchParams.get("fiat"), toBlocklistSettings(parsed), null, readAdPositionCookie(request.headers.get("cookie")));
   }
 
-  return createQuotesResponse(searchParams.get("fiat"), resolveBlocklist(request, undefined), null);
+  return createQuotesResponse(searchParams.get("fiat"), resolveBlocklist(request, undefined), null, readAdPositionCookie(request.headers.get("cookie")));
 }
 
 export async function POST(request: Request) {
@@ -213,5 +216,6 @@ export async function POST(request: Request) {
     body.fiat,
     explicit === undefined ? resolveBlocklist(request, undefined) : toBlocklistSettings(explicit),
     toAlertSettings(body.alerts),
+    readAdPositionCookie(request.headers.get("cookie")),
   );
 }

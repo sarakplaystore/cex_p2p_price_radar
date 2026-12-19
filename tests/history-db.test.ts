@@ -150,6 +150,40 @@ test("sqlite round-trips samples: test, append, gap, read, since, clear", () =>
     const afterClear = await callRoute({ op: "read", storage, since: null });
     assert.equal((afterClear.json.samples as unknown[]).length, 0);
   }));
+test("prefs round-trip through the API: get, set, overwrite, and reject junk", () =>
+  withSqliteFile(async (storage) => {
+    // A key that was never written reads as null, not an error.
+    const missing = await callRoute({ op: "prefs", action: "get", storage, key: "adPosition" });
+    assert.equal(missing.status, 200);
+    assert.equal(missing.json.value, null);
+
+    const set = await callRoute({ op: "prefs", action: "set", storage, key: "adPosition", value: "3" });
+    assert.equal(set.status, 200);
+    assert.equal(set.json.ok, true);
+
+    const get = await callRoute({ op: "prefs", action: "get", storage, key: "adPosition" });
+    assert.equal(get.json.value, "3");
+
+    // Overwriting the same key replaces the value instead of duplicating it.
+    await callRoute({ op: "prefs", action: "set", storage, key: "adPosition", value: "5" });
+    const again = await callRoute({ op: "prefs", action: "get", storage, key: "adPosition" });
+    assert.equal(again.json.value, "5");
+
+    // Other keys stay independent.
+    await callRoute({ op: "prefs", action: "set", storage, key: "otherPref", value: "x" });
+    const other = await callRoute({ op: "prefs", action: "get", storage, key: "otherPref" });
+    assert.equal(other.json.value, "x");
+
+    // Junk keys, actions, and values are rejected before touching the table.
+    const badKey = await callRoute({ op: "prefs", action: "get", storage, key: "DROP TABLE p2p_price_samples" });
+    assert.equal(badKey.status, 400);
+    const badAction = await callRoute({ op: "prefs", action: "delete", storage, key: "adPosition" });
+    assert.equal(badAction.status, 400);
+    const badValue = await callRoute({ op: "prefs", action: "set", storage, key: "adPosition", value: 42 });
+    assert.equal(badValue.status, 400);
+    const bigValue = await callRoute({ op: "prefs", action: "set", storage, key: "adPosition", value: "x".repeat(201) });
+    assert.equal(bigValue.status, 400);
+  }));
 
 test("an unreachable database fails the test op instead of hanging or crashing", async () => {
   // Port 1 refuses connections everywhere; both drivers must report the error.
