@@ -160,6 +160,13 @@ export default function ChartPage() {
   const [overrideOpen, setOverrideOpen] = useState(false);
   /** Text sitting in the override box — a draft until the user confirms it. */
   const [overrideDraft, setOverrideDraft] = useState("");
+  /**
+   * A confirmed Apply/Enter parks the change here as a prompt naming the
+   * exchange; only Confirm promotes it to `priceOverride` (Cancel aborts).
+   */
+  const [overridePending, setOverridePending] = useState<{ key: HistorySeriesKey; fiat: FiatCurrency; raw: string } | null>(
+    null,
+  );
   const [store, setStore] = useState<HistoryStore>(EMPTY_STORE);
   const [tick, setTick] = useState(() => Date.now());
   const [svgWidth, setSvgWidth] = useState(960);
@@ -526,6 +533,11 @@ export default function ChartPage() {
   // The button lights up only while a confirmed override targets the current
   // line and fiat (an override for another market reads as inactive).
   const overrideActive = activeOverride !== null && primary !== null && activeOverride.key === primary.def.key;
+  // The prompt names the line/exchange the change would hit (captured at
+  // Apply time, so switching lines mid-prompt cannot retarget it).
+  const pendingDef =
+    overridePending === null ? null : (SERIES_DEFS.find((def) => def.key === overridePending.key) ?? null);
+  const pendingLabel = pendingDef === null ? "" : seriesLabel(pendingDef, adPosition);
   const toggleOverride = () => {
     if (!overrideOpen && primary !== null) {
       // Seed the box: the confirmed value for this line+fiat, otherwise empty.
@@ -535,15 +547,25 @@ export default function ChartPage() {
           : "",
       );
     }
+    if (overrideOpen) setOverridePending(null); // closing discards a pending prompt
     setOverrideOpen(!overrideOpen);
   };
   const applyOverride = () => {
     if (!canApplyOverride || primary === null) return;
-    setPriceOverride({ key: primary.def.key, fiat, raw: overrideDraft });
+    // Strict rule: park the change as a prompt — nothing reaches the chart
+    // until Confirm.
+    setOverridePending({ key: primary.def.key, fiat, raw: overrideDraft });
   };
+  const confirmOverride = () => {
+    if (overridePending === null) return;
+    setPriceOverride(overridePending);
+    setOverridePending(null);
+  };
+  const cancelOverride = () => setOverridePending(null);
   const clearOverride = () => {
     setPriceOverride(null);
     setOverrideDraft("");
+    setOverridePending(null);
   };
   const changeColor =
     primaryStats === null || primaryStats.change === 0
@@ -688,7 +710,7 @@ export default function ChartPage() {
               disabled={primary === null}
               title={
                 primary
-                  ? `Adjust the ${seriesLabel(primary.def, adPosition)} line's current price — applied only after you confirm (Apply/Enter). The recorded history is untouched.`
+                  ? `Adjust the ${seriesLabel(primary.def, adPosition)} line's current price — Apply shows a confirm prompt naming this exchange, and only Confirm changes the view. The recorded history is untouched.`
                   : "Select a line with data first."
               }
               onClick={toggleOverride}
@@ -696,40 +718,66 @@ export default function ChartPage() {
               Override
             </button>
             {overrideOpen ? (
-              <div className="chart-override-pop" id="chart-price-override-pop" role="group" aria-label="Override current price">
-                <input
-                  id="chart-price-override"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  spellCheck={false}
-                  autoFocus
-                  aria-label="Override current price"
-                  value={overrideDraft}
-                  placeholder="e.g. 1.0050"
-                  onChange={(event) => setOverrideDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") applyOverride();
-                    if (event.key === "Escape") setOverrideOpen(false);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="chart-override-apply"
-                  disabled={!canApplyOverride}
-                  onClick={applyOverride}
-                >
-                  Apply
-                </button>
-                {priceOverride !== null || overrideDraft !== "" ? (
-                  <button
-                    type="button"
-                    className="chart-override-clear"
-                    aria-label="Clear price override"
-                    onClick={clearOverride}
-                  >
-                    ×
-                  </button>
-                ) : null}
+              <div
+                className="chart-override-pop"
+                id="chart-price-override-pop"
+                role="group"
+                aria-label="Override current price"
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  if (overridePending !== null) cancelOverride();
+                  else setOverrideOpen(false);
+                }}
+              >
+                {overridePending !== null ? (
+                  <div className="chart-override-confirm" role="status">
+                    <p>
+                      This will override the price on <b>{pendingLabel}</b> to{" "}
+                      <b>{overridePending.raw.trim()}</b> — confirm or cancel?
+                    </p>
+                    <button type="button" className="chart-override-apply" autoFocus onClick={confirmOverride}>
+                      Confirm
+                    </button>
+                    <button type="button" className="chart-override-cancel" onClick={cancelOverride}>
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      id="chart-price-override"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoFocus
+                      aria-label="Override current price"
+                      value={overrideDraft}
+                      placeholder="e.g. 1.0050"
+                      onChange={(event) => setOverrideDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") applyOverride();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="chart-override-apply"
+                      disabled={!canApplyOverride}
+                      onClick={applyOverride}
+                    >
+                      Apply
+                    </button>
+                    {priceOverride !== null || overrideDraft !== "" ? (
+                      <button
+                        type="button"
+                        className="chart-override-clear"
+                        aria-label="Clear price override"
+                        onClick={clearOverride}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </>
+                )}
               </div>
             ) : null}
           </div>

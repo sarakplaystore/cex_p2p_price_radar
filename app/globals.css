@@ -566,5 +566,10 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .chart-override-apply { height: 30px; padding: 0 12px; border: 1px solid #17333a; border-radius: 8px; background: #17333a; color: #fff; font-size: 10px; font-weight: 700; transition: .16s; }
 .chart-override-apply:hover:not(:disabled) { background: #0f2429; }
 .chart-override-apply:disabled { opacity: .4; cursor: not-allowed; }
+.chart-override-confirm { display: flex; align-items: center; gap: 8px; }
+.chart-override-confirm p { margin: 0; max-width: 280px; font-size: 10px; line-height: 1.5; color: #4f6670; }
+.chart-override-confirm b { color: #20333a; }
+.chart-override-cancel { height: 30px; padding: 0 10px; border: 1px solid #e2e9e8; border-radius: 8px; background: #f6f8f8; color: #75858b; font-size: 10px; font-weight: 700; transition: .16s; }
+.chart-override-cancel:hover { border-color: #c9d6d4; color: #4f6670; }
 .chart-override-clear { width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: #9aa7ab; font-size: 14px; line-height: 1; transition: .15s; }
 .chart-override-clear:hover { background: #ffecea; color: #c45a4b; }
