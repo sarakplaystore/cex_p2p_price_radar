@@ -117,12 +117,14 @@ export default function ChartPage() {
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [dbSettings, setDbSettings] = useState<HistoryDbSettings | null>(null);
-  const [storageOpen, setStorageOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [draftDriver, setDraftDriver] = useState<StorageDriver>("sqlite");
   const [draftUrl, setDraftUrl] = useState("");
   const [storageStatus, setStorageStatus] = useState<StorageStatus>({ kind: "idle" });
   const [storageNote, setStorageNote] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const settingsDialogRef = useRef<HTMLDivElement | null>(null);
 
   // Pick up a database connection saved earlier (by this or another tab).
   useEffect(() => {
@@ -132,6 +134,25 @@ export default function ChartPage() {
     setDraftDriver(settings.driver);
     setDraftUrl(settings.url);
   }, []);
+
+  // The Settings dialog behaves like a modal: focus lands on it, Escape
+  // closes it, the page behind does not scroll, and focus returns to the
+  // button that opened it.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    settingsDialogRef.current?.focus();
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSettingsOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      settingsButtonRef.current?.focus();
+    };
+  }, [settingsOpen]);
 
   // Reload the recorded history periodically and when another tab writes it,
   // so the chart keeps up while the dashboard refreshes in the background.
@@ -337,6 +358,7 @@ export default function ChartPage() {
     anchor.click();
     URL.revokeObjectURL(url);
     setActionNote(`Exported ${fiatSamples.length} ${fiat} samples for later analysis.`);
+    setSettingsOpen(false);
   }, [fiat, range, fiatSamples, seriesData, side]);
 
   const clearHistory = useCallback(() => {
@@ -346,6 +368,7 @@ export default function ChartPage() {
     setStore({ version: HISTORY_VERSION, samples: [] });
     if (dbSettings) void clearHistoryDb(dbSettings);
     setActionNote("History cleared.");
+    setSettingsOpen(false);
   }, [dbSettings]);
 
   /**
@@ -453,100 +476,21 @@ export default function ChartPage() {
           <div className="chart-actions">
             <button
               type="button"
+              ref={settingsButtonRef}
               className={`chart-storage-button${dbSettings ? " on" : ""}`}
-              aria-expanded={storageOpen}
-              onClick={() => setStorageOpen((value) => !value)}
+              aria-haspopup="dialog"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen(true)}
             >
               <span
                 className="chart-chip-dot"
                 style={{ background: dbSettings ? "#1fd18a" : "#b7c2c9", opacity: 1 }}
               />
-              Storage{dbSettings ? ` · ${HISTORY_DB_LABELS[dbSettings.driver]}` : " · Browser"}
-            </button>
-            <button type="button" className="chart-export-button" onClick={exportHistory} disabled={fiatSamples.length === 0}>
-              Export JSON
-            </button>
-            <button type="button" className="chart-clear-button" onClick={clearHistory} disabled={fiatSamples.length === 0}>
-              Clear history
+              Settings{dbSettings ? ` · ${HISTORY_DB_LABELS[dbSettings.driver]}` : " · Browser"}
             </button>
           </div>
         </section>
 
-        {storageOpen ? (
-          <section className="chart-storage-panel" aria-label="History storage">
-            <div className="chart-storage-copy">
-              <span className="section-kicker">HISTORY STORAGE · OPTIONAL</span>
-              <h2>
-                Save history to a <span>database</span>
-              </h2>
-              <p>
-                Leave this on <b>Browser</b> and nothing changes: samples stay in this browser, exactly as before.
-                Connect a database and the chart reads from it instead, while the dashboard keeps writing both
-                copies. Your connection string is saved in this browser and sent only to this app&apos;s{" "}
-                <code>/api/history</code> route.
-              </p>
-            </div>
-            <div className="chart-storage-controls">
-              <div className="chart-storage-driver" role="group" aria-label="Choose where history is stored">
-                {(["browser", ...HISTORY_DB_DRIVERS] as const).map((driver) => (
-                  <button
-                    key={driver}
-                    type="button"
-                    className={draftDriver === driver ? "selected" : ""}
-                    aria-pressed={draftDriver === driver}
-                    onClick={() => setDraftDriver(driver)}
-                  >
-                    {driver === "browser" ? "Browser" : HISTORY_DB_LABELS[driver]}
-                  </button>
-                ))}
-              </div>
-              {draftDriver !== "browser" ? (
-                <label className="chart-storage-url">
-                  <span>Connection string</span>
-                  <input
-                    type="text"
-                    value={draftUrl}
-                    onChange={(event) => setDraftUrl(event.target.value)}
-                    placeholder={HISTORY_DB_PLACEHOLDERS[draftDriver]}
-                    spellCheck={false}
-                    autoComplete="off"
-                    maxLength={500}
-                  />
-                </label>
-              ) : null}
-              <div className="chart-storage-buttons">
-                {draftDriver !== "browser" ? (
-                  <button
-                    type="button"
-                    className="chart-export-button"
-                    onClick={() => void saveStorage()}
-                    disabled={storageStatus.kind === "saving"}
-                  >
-                    {storageStatus.kind === "saving" ? "Testing…" : "Save & test"}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="chart-clear-button"
-                  onClick={forgetDatabase}
-                  disabled={!dbSettings}
-                >
-                  Use browser storage
-                </button>
-              </div>
-              {storageStatus.kind !== "idle" && storageStatus.message ? (
-                <p className={`chart-storage-status is-${storageStatus.kind}`} role="status">
-                  {storageStatus.message}
-                </p>
-              ) : null}
-              <small>
-                Optional — the chart works with no input here. SQLite writes a local file (best on your own
-                machine or a server with disk); PostgreSQL and MySQL suit hosted deployments such as Vercel.
-                Browser storage is never deleted when you connect or disconnect a database.
-              </small>
-            </div>
-          </section>
-        ) : null}
 
         <div className="chart-toolbar">
           <div className="chart-segment" role="group" aria-label="Choose side">
@@ -831,6 +775,138 @@ export default function ChartPage() {
           {actionNote ? " Press Export JSON again to re-download." : ""}
           {storageNote ? ` ${storageNote}` : ""}
         </p>
+
+        {settingsOpen ? (
+          <div
+            className="chart-settings-overlay"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setSettingsOpen(false);
+            }}
+          >
+            <div
+              className="chart-settings-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="chart-settings-title"
+              tabIndex={-1}
+              ref={settingsDialogRef}
+            >
+              <div className="chart-settings-head">
+                <div>
+                  <span className="section-kicker">CHART TOOLS</span>
+                  <h2 id="chart-settings-title">Settings</h2>
+                </div>
+                <button
+                  type="button"
+                  className="chart-settings-close"
+                  aria-label="Close settings"
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <section className="chart-settings-section" aria-label="History storage">
+                <h3>
+                  History storage
+                  <span className="chart-settings-source">
+                    {dbSettings ? HISTORY_DB_LABELS[dbSettings.driver] : "Browser"}
+                  </span>
+                </h3>
+                <p>
+                  Leave this on <b>Browser</b> and nothing changes: samples stay in this browser. Connect a database
+                  and the chart reads from it instead, while the dashboard keeps writing both copies. The connection
+                  string is saved in this browser and sent only to this app&apos;s <code>/api/history</code> route.
+                </p>
+                <div className="chart-storage-driver" role="group" aria-label="Choose where history is stored">
+                  {(["browser", ...HISTORY_DB_DRIVERS] as const).map((driver) => (
+                    <button
+                      key={driver}
+                      type="button"
+                      className={draftDriver === driver ? "selected" : ""}
+                      aria-pressed={draftDriver === driver}
+                      onClick={() => setDraftDriver(driver)}
+                    >
+                      {driver === "browser" ? "Browser" : HISTORY_DB_LABELS[driver]}
+                    </button>
+                  ))}
+                </div>
+                {draftDriver !== "browser" ? (
+                  <label className="chart-storage-url">
+                    <span>Connection string</span>
+                    <input
+                      type="text"
+                      value={draftUrl}
+                      onChange={(event) => setDraftUrl(event.target.value)}
+                      placeholder={HISTORY_DB_PLACEHOLDERS[draftDriver]}
+                      spellCheck={false}
+                      autoComplete="off"
+                      maxLength={500}
+                    />
+                  </label>
+                ) : null}
+                <div className="chart-storage-buttons">
+                  {draftDriver !== "browser" ? (
+                    <button
+                      type="button"
+                      className="chart-export-button"
+                      onClick={() => void saveStorage()}
+                      disabled={storageStatus.kind === "saving"}
+                    >
+                      {storageStatus.kind === "saving" ? "Testing…" : "Save & test"}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="chart-clear-button"
+                    onClick={forgetDatabase}
+                    disabled={!dbSettings}
+                  >
+                    Use browser storage
+                  </button>
+                </div>
+                {storageStatus.kind !== "idle" && storageStatus.message ? (
+                  <p className={`chart-storage-status is-${storageStatus.kind}`} role="status">
+                    {storageStatus.message}
+                  </p>
+                ) : null}
+                <small>
+                  Optional — the chart works with no input here. SQLite writes a local file (best on your own
+                  machine or a server with disk); PostgreSQL and MySQL suit hosted deployments such as Vercel.
+                  Browser storage is never deleted when you connect or disconnect a database.
+                </small>
+              </section>
+
+              <section className="chart-settings-section" aria-label="History data">
+                <h3>History data</h3>
+                <p>
+                  Export downloads the current view — every sample in the selected range plus the computed
+                  statistics — as <code>p2p-history-&lt;fiat&gt;-&lt;date&gt;.json</code> for later analysis. Clear
+                  wipes the recording{dbSettings ? " from the database and this browser" : " for both fiat markets"}.
+                </p>
+                <div className="chart-storage-buttons">
+                  <button
+                    type="button"
+                    className="chart-export-button"
+                    onClick={exportHistory}
+                    disabled={fiatSamples.length === 0}
+                  >
+                    Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="chart-clear-button"
+                    onClick={clearHistory}
+                    disabled={fiatSamples.length === 0}
+                  >
+                    Clear history
+                  </button>
+                </div>
+              </section>
+            </div>
+          </div>
+        ) : null}
 
         <footer className="page-footer">
           <span className="footer-brand">
