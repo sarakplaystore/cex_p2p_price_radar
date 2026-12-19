@@ -443,8 +443,6 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .feed-retry-button:hover:not(:disabled) { border-color: #9fc8bd; background: #eaf5f1; }
 .feed-retry-button:disabled { cursor: wait; opacity: .65; }
 .feed-retry-button:focus-visible { outline: 3px solid rgba(16,169,129,.3); outline-offset: 2px; }
-.bank-arb-fields input.bank-rate-input { border: 0; border-radius: 0; padding-left: 0; padding-right: 0; background: transparent; box-shadow: none; }
-.bank-arb-fields input.bank-rate-input:focus { outline: none; border-bottom: 1px solid #b9d5cd; }
 
 /* ---- Price history chart (/chart) ---- */
 .chart-nav { display: inline-flex; align-items: center; gap: 4px; }

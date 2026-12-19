@@ -1197,8 +1197,6 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
       <button type="button" onClick={()=>void loadBankRate()} disabled={busy||!apiUrl}>{busy?"Fetching…":"Fetch and save"}</button>
       <label>Auto-fetch every · seconds<input type="number" min="0" step="1" inputMode="numeric" value={pollSeconds} onChange={e=>save({pollSeconds:e.target.value})} placeholder="0 = off" /></label>
       <label>Random extra delay · seconds<input type="number" min="0" step="1" inputMode="numeric" value={randomSeconds} onChange={e=>save({randomSeconds:e.target.value})} placeholder="0 = none" /></label>
-      <label>Bank bid · KHR per USD<input className="bank-rate-input" inputMode="decimal" value={bankBid} onChange={e=>save({bankBid:e.target.value})} placeholder="Bank buys USD" /></label>
-      <label>Bank ask · KHR per USD<input className="bank-rate-input" inputMode="decimal" value={bankAsk} onChange={e=>save({bankAsk:e.target.value})} placeholder="Bank sells USD" /></label>
       <label>USDT price · USD market<input inputMode="decimal" value={usdPrice} onChange={e=>save({usdPrice:e.target.value})} placeholder="USD per USDT" /></label>
       <label>USDT price · KHR market<input inputMode="decimal" value={khrPrice} onChange={e=>save({khrPrice:e.target.value})} placeholder="KHR per USDT" /></label>
     </div>
