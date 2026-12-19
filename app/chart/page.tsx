@@ -30,6 +30,7 @@ import {
   seriesPoints,
   syncHistoryAdPositionFromDb,
   testHistoryDb,
+  withLastPointOverride,
   writeHistoryPrefDb,
   type HistoryDbDriver,
   type HistoryDbSettings,
@@ -145,7 +146,16 @@ export default function ChartPage() {
   const [side, setSide] = useState<HistorySide>("buy");
   const [range, setRange] = useState<HistoryRange>("All");
   const [logScale, setLogScale] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["best"]);
+  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["okx"]);
+  /**
+   * A manual price correction typed into the toolbar: it replaces the
+   * current (last) price of the line it was typed for, in the fiat market it
+   * was typed for, and only while that line is the selected primary one.
+   * Recorded history underneath is never touched.
+   */
+  const [priceOverride, setPriceOverride] = useState<{ key: HistorySeriesKey; fiat: FiatCurrency; raw: string } | null>(
+    null,
+  );
   const [store, setStore] = useState<HistoryStore>(EMPTY_STORE);
   const [tick, setTick] = useState(() => Date.now());
   const [svgWidth, setSvgWidth] = useState(960);
@@ -286,14 +296,33 @@ export default function ChartPage() {
     () => SERIES_DEFS.filter((def) => selectedKeys.includes(def.key)),
     [selectedKeys],
   );
-  const seriesData = useMemo<SeriesData[]>(
-    () =>
-      activeDefs.map((def) => {
-        const points = seriesPoints(rangeSamples, side, def.key);
-        return { def, points, drawn: downsample(points, MAX_DRAWN_POINTS), stats: computeStats(points) };
-      }),
-    [activeDefs, rangeSamples, side],
-  );
+  // The override only counts while it names the current fiat and parses to a
+  // usable price; otherwise the input just shows what was typed, with no effect.
+  const activeOverride = useMemo(() => {
+    if (!priceOverride || priceOverride.fiat !== fiat) return null;
+    const raw = priceOverride.raw.trim();
+    const value = Number(raw);
+    if (!raw || !Number.isFinite(value) || value <= 0) return null;
+    return { key: priceOverride.key, value };
+  }, [priceOverride, fiat]);
+  const seriesData = useMemo<SeriesData[]>(() => {
+    const entries = activeDefs.map((def) => {
+      const points = seriesPoints(rangeSamples, side, def.key);
+      return { def, points, drawn: downsample(points, MAX_DRAWN_POINTS), stats: computeStats(points) };
+    });
+    // A manual override replaces the primary line's current (last) price, so
+    // the endpoint, the current-price pill, and every stat stay consistent
+    // with the corrected number while the recorded history stays untouched.
+    if (activeOverride === null) return entries;
+    const primaryIndex = entries.findIndex((entry) => entry.drawn.length > 0);
+    if (primaryIndex < 0) return entries;
+    const entry = entries[primaryIndex]!;
+    if (entry.def.key !== activeOverride.key) return entries;
+    const points = withLastPointOverride(entry.points, activeOverride.value);
+    const drawn = withLastPointOverride(entry.drawn, activeOverride.value);
+    entries[primaryIndex] = { ...entry, points, drawn, stats: computeStats(points) };
+    return entries;
+  }, [activeDefs, rangeSamples, side, activeOverride]);
 
   const primary = seriesData.find((entry) => entry.drawn.length > 0) ?? null;
 
@@ -484,6 +513,12 @@ export default function ChartPage() {
   const primaryStats = primary?.stats ?? null;
   const lastSample = fiatSamples.length ? fiatSamples[fiatSamples.length - 1] : null;
   const badgeValue = primary && primary.drawn.length ? primary.drawn[primary.drawn.length - 1] : null;
+  // What the override box shows: only an override that targets the current
+  // line and fiat is visible; anything else reads as an empty box.
+  const overrideShown =
+    priceOverride !== null && primary !== null && priceOverride.fiat === fiat && priceOverride.key === primary.def.key
+      ? priceOverride.raw
+      : "";
   const changeColor =
     primaryStats === null || primaryStats.change === 0
       ? "#8fa3b5"
@@ -617,6 +652,40 @@ export default function ChartPage() {
           >
             Log
           </button>
+
+          <div
+            className={`chart-price-override${activeOverride ? " on" : ""}`}
+            title={
+              primary
+                ? `Replaces the ${seriesLabel(primary.def, adPosition)} line's current price in this view — the recorded history is untouched.`
+                : "Select a line with data to override its current price."
+            }
+          >
+            <label htmlFor="chart-price-override">Override current price</label>
+            <input
+              id="chart-price-override"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              value={overrideShown}
+              disabled={primary === null}
+              placeholder={primary ? "e.g. 1.0050" : "No line"}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setPriceOverride(primary && raw !== "" ? { key: primary.def.key, fiat, raw } : null);
+              }}
+            />
+            {overrideShown !== "" ? (
+              <button
+                type="button"
+                className="chart-override-clear"
+                aria-label="Clear price override"
+                onClick={() => setPriceOverride(null)}
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <div className="chart-panel" ref={panelRef}>

@@ -551,3 +551,14 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .blocklist-hidden-note .blocklist-hidden-merchants { flex-basis: 100%; margin-left: 0; }
 .chart-storage-url select { width: 100%; height: 36px; padding: 0 11px; border: 1px solid #e0e7e6; border-radius: 8px; background: #fff; color: #20333a; font-family: var(--body-font); font-size: 11px; outline: none; }
 .chart-storage-url select:focus { border-color: #7bcbb0; box-shadow: 0 0 0 3px rgba(16, 169, 129, .1); }
+
+/* ---- Manual current-price override (/chart toolbar) ---- */
+.chart-price-override { display: inline-flex; align-items: center; gap: 7px; padding-left: 2px; }
+.chart-price-override label { color: #75858b; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; transition: .16s; }
+.chart-price-override input { width: 104px; height: 30px; padding: 0 9px; border: 1px solid #e0e7e6; border-radius: 8px; background: #fff; color: #20333a; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; outline: none; transition: .16s; }
+.chart-price-override input:focus { border-color: #7bcbb0; box-shadow: 0 0 0 3px rgba(16, 169, 129, .1); }
+.chart-price-override input:disabled { background: #f4f7f7; color: #9aa7ab; cursor: not-allowed; }
+.chart-price-override.on label { color: #0b8867; }
+.chart-price-override.on input { border-color: #7bcbb0; background: #f4fdfa; }
+.chart-override-clear { width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: #9aa7ab; font-size: 14px; line-height: 1; transition: .15s; }
+.chart-override-clear:hover { background: #ffecea; color: #c45a4b; }
