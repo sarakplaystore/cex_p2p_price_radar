@@ -3,10 +3,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { FiatCurrency } from "@/lib/p2p";
 import {
+  HISTORY_DB_LABELS,
+  HISTORY_DB_PLACEHOLDERS,
+  HISTORY_DB_DRIVERS,
   HISTORY_RANGES,
   HISTORY_STORAGE_KEY,
   HISTORY_VERSION,
+  appendHistoryDb,
   buildHistoryExport,
+  clearHistoryDb,
   clearStoredHistory,
   computeStats,
   downsample,
@@ -14,8 +19,15 @@ import {
   formatAxisPrice,
   formatHistoryPrice,
   loadHistory,
+  loadHistoryDbSettings,
+  normalizeHistoryDbSettings,
   rangeStart,
+  readHistoryDb,
+  saveHistoryDbSettings,
   seriesPoints,
+  testHistoryDb,
+  type HistoryDbDriver,
+  type HistoryDbSettings,
   type HistoryPoint,
   type HistoryRange,
   type HistorySeriesKey,
@@ -39,6 +51,11 @@ const SIDES: readonly { key: HistorySide; label: string; hint: string }[] = [
 
 const EMPTY_STORE: HistoryStore = { version: HISTORY_VERSION, samples: [] };
 const MAX_DRAWN_POINTS = 700;
+/** How many already-recorded local samples are uploaded when a database is first connected. */
+const DB_SEED_LIMIT = 500;
+
+type StorageDriver = HistoryDbDriver | "browser";
+type StorageStatus = { kind: "idle" | "saving" | "ok" | "error"; message?: string };
 
 type SeriesData = {
   def: (typeof SERIES_DEFS)[number];
@@ -99,26 +116,66 @@ export default function ChartPage() {
   const [svgWidth, setSvgWidth] = useState(960);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
+  const [dbSettings, setDbSettings] = useState<HistoryDbSettings | null>(null);
+  const [storageOpen, setStorageOpen] = useState(false);
+  const [draftDriver, setDraftDriver] = useState<StorageDriver>("sqlite");
+  const [draftUrl, setDraftUrl] = useState("");
+  const [storageStatus, setStorageStatus] = useState<StorageStatus>({ kind: "idle" });
+  const [storageNote, setStorageNote] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // Pick up a database connection saved earlier (by this or another tab).
+  useEffect(() => {
+    const settings = loadHistoryDbSettings();
+    if (!settings) return;
+    setDbSettings(settings);
+    setDraftDriver(settings.driver);
+    setDraftUrl(settings.url);
+  }, []);
 
   // Reload the recorded history periodically and when another tab writes it,
   // so the chart keeps up while the dashboard refreshes in the background.
+  // With a database configured the samples come from /api/history instead,
+  // falling back to this browser's copy whenever the connection is down.
   useEffect(() => {
-    const refresh = () => setStore(loadHistory());
-    refresh();
+    let cancelled = false;
+    let busy = false;
+    const refresh = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (dbSettings) {
+          const since = rangeStart(range, Date.now());
+          const remote = await readHistoryDb(dbSettings, since);
+          if (cancelled) return;
+          if (remote) {
+            setStore(remote);
+            setStorageNote(null);
+            return;
+          }
+          setStorageNote("Database unreachable — showing this browser's history.");
+        }
+        if (cancelled) return;
+        setStore(loadHistory());
+      } finally {
+        busy = false;
+      }
+    };
+    void refresh();
     const interval = window.setInterval(() => {
-      refresh();
+      void refresh();
       setTick(Date.now());
     }, 15_000);
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === HISTORY_STORAGE_KEY) refresh();
+      if (event.key === null || event.key === HISTORY_STORAGE_KEY) void refresh();
     };
     window.addEventListener("storage", onStorage);
     return () => {
+      cancelled = true;
       window.clearInterval(interval);
       window.removeEventListener("storage", onStorage);
     };
-  }, []);
+  }, [dbSettings, range]);
 
   useLayoutEffect(() => {
     const node = panelRef.current;
@@ -283,10 +340,54 @@ export default function ChartPage() {
   }, [fiat, range, fiatSamples, seriesData, side]);
 
   const clearHistory = useCallback(() => {
-    if (!window.confirm("Clear the recorded price history for both fiat markets?")) return;
+    const where = dbSettings ? "from the database and this browser" : "for both fiat markets";
+    if (!window.confirm(`Clear the recorded price history ${where}?`)) return;
     clearStoredHistory();
     setStore({ version: HISTORY_VERSION, samples: [] });
+    if (dbSettings) void clearHistoryDb(dbSettings);
     setActionNote("History cleared.");
+  }, [dbSettings]);
+
+  /**
+   * Save & test a database connection: the chart only switches sources once
+   * the server actually reaches the database, and whatever this browser has
+   * already recorded is uploaded so the first read is not empty.
+   */
+  const saveStorage = useCallback(async () => {
+    const settings = normalizeHistoryDbSettings({ driver: draftDriver, url: draftUrl });
+    if (!settings) {
+      setStorageStatus({
+        kind: "error",
+        message: `Enter a connection string for ${draftDriver === "browser" ? "the database" : HISTORY_DB_LABELS[draftDriver]}.`,
+      });
+      return;
+    }
+    setStorageStatus({ kind: "saving", message: "Testing connection…" });
+    const result = await testHistoryDb(settings);
+    if (!result.ok) {
+      setStorageStatus({ kind: "error", message: result.error });
+      return;
+    }
+    saveHistoryDbSettings(settings);
+    setDbSettings(settings);
+    const seed = loadHistory().samples.slice(-DB_SEED_LIMIT);
+    if (seed.length > 0) void appendHistoryDb(settings, seed);
+    setStorageStatus({
+      kind: "ok",
+      message: `Connected to ${HISTORY_DB_LABELS[settings.driver]}${
+        seed.length > 0 ? ` — uploaded ${seed.length} recent samples` : ""
+      }.`,
+    });
+  }, [draftDriver, draftUrl]);
+
+  /** Back to localStorage-only; the database copy is left untouched. */
+  const forgetDatabase = useCallback(() => {
+    saveHistoryDbSettings(null);
+    setDbSettings(null);
+    setDraftUrl("");
+    setStorageStatus({ kind: "idle" });
+    setStorageNote(null);
+    setStore(loadHistory());
   }, []);
 
   // ---- Derived display values --------------------------------------------
@@ -345,10 +446,23 @@ export default function ChartPage() {
             </h1>
             <p>
               Best ABA Bank ad per exchange, recorded from the dashboard every 30 seconds and saved in this
-              browser for later analysis. {SIDES.find((entry) => entry.key === side)?.hint}.
+              browser — or, if you connect one, an optional SQL database — for later analysis.{" "}
+              {SIDES.find((entry) => entry.key === side)?.hint}.
             </p>
           </div>
           <div className="chart-actions">
+            <button
+              type="button"
+              className={`chart-storage-button${dbSettings ? " on" : ""}`}
+              aria-expanded={storageOpen}
+              onClick={() => setStorageOpen((value) => !value)}
+            >
+              <span
+                className="chart-chip-dot"
+                style={{ background: dbSettings ? "#1fd18a" : "#b7c2c9", opacity: 1 }}
+              />
+              Storage{dbSettings ? ` · ${HISTORY_DB_LABELS[dbSettings.driver]}` : " · Browser"}
+            </button>
             <button type="button" className="chart-export-button" onClick={exportHistory} disabled={fiatSamples.length === 0}>
               Export JSON
             </button>
@@ -357,6 +471,82 @@ export default function ChartPage() {
             </button>
           </div>
         </section>
+
+        {storageOpen ? (
+          <section className="chart-storage-panel" aria-label="History storage">
+            <div className="chart-storage-copy">
+              <span className="section-kicker">HISTORY STORAGE · OPTIONAL</span>
+              <h2>
+                Save history to a <span>database</span>
+              </h2>
+              <p>
+                Leave this on <b>Browser</b> and nothing changes: samples stay in this browser, exactly as before.
+                Connect a database and the chart reads from it instead, while the dashboard keeps writing both
+                copies. Your connection string is saved in this browser and sent only to this app&apos;s{" "}
+                <code>/api/history</code> route.
+              </p>
+            </div>
+            <div className="chart-storage-controls">
+              <div className="chart-storage-driver" role="group" aria-label="Choose where history is stored">
+                {(["browser", ...HISTORY_DB_DRIVERS] as const).map((driver) => (
+                  <button
+                    key={driver}
+                    type="button"
+                    className={draftDriver === driver ? "selected" : ""}
+                    aria-pressed={draftDriver === driver}
+                    onClick={() => setDraftDriver(driver)}
+                  >
+                    {driver === "browser" ? "Browser" : HISTORY_DB_LABELS[driver]}
+                  </button>
+                ))}
+              </div>
+              {draftDriver !== "browser" ? (
+                <label className="chart-storage-url">
+                  <span>Connection string</span>
+                  <input
+                    type="text"
+                    value={draftUrl}
+                    onChange={(event) => setDraftUrl(event.target.value)}
+                    placeholder={HISTORY_DB_PLACEHOLDERS[draftDriver]}
+                    spellCheck={false}
+                    autoComplete="off"
+                    maxLength={500}
+                  />
+                </label>
+              ) : null}
+              <div className="chart-storage-buttons">
+                {draftDriver !== "browser" ? (
+                  <button
+                    type="button"
+                    className="chart-export-button"
+                    onClick={() => void saveStorage()}
+                    disabled={storageStatus.kind === "saving"}
+                  >
+                    {storageStatus.kind === "saving" ? "Testing…" : "Save & test"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="chart-clear-button"
+                  onClick={forgetDatabase}
+                  disabled={!dbSettings}
+                >
+                  Use browser storage
+                </button>
+              </div>
+              {storageStatus.kind !== "idle" && storageStatus.message ? (
+                <p className={`chart-storage-status is-${storageStatus.kind}`} role="status">
+                  {storageStatus.message}
+                </p>
+              ) : null}
+              <small>
+                Optional — the chart works with no input here. SQLite writes a local file (best on your own
+                machine or a server with disk); PostgreSQL and MySQL suit hosted deployments such as Vercel.
+                Browser storage is never deleted when you connect or disconnect a database.
+              </small>
+            </div>
+          </section>
+        ) : null}
 
         <div className="chart-toolbar">
           <div className="chart-segment" role="group" aria-label="Choose side">
@@ -636,9 +826,10 @@ export default function ChartPage() {
           {actionNote
             ? actionNote
             : primaryStats
-              ? `σ ${formatHistoryPrice(primaryStats.stdDev, fiat)} · range ${formatFullTime(primaryStats.startTime)} → ${formatFullTime(primaryStats.endTime)} · history ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples, last ${lastSample ? formatFullTime(lastSample.t) : "—"}.`
-              : `History is saved in this browser only. ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples recorded.`}
+              ? `σ ${formatHistoryPrice(primaryStats.stdDev, fiat)} · range ${formatFullTime(primaryStats.startTime)} → ${formatFullTime(primaryStats.endTime)} · history ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples, last ${lastSample ? formatFullTime(lastSample.t) : "—"} · source ${dbSettings ? HISTORY_DB_LABELS[dbSettings.driver] : "browser storage"}.`
+              : `History is saved ${dbSettings ? `in ${HISTORY_DB_LABELS[dbSettings.driver]} and this browser` : "in this browser only"}. ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples recorded.`}
           {actionNote ? " Press Export JSON again to re-download." : ""}
+          {storageNote ? ` ${storageNote}` : ""}
         </p>
 
         <footer className="page-footer">
