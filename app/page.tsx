@@ -14,6 +14,7 @@ import {
   findBlockingMerchant,
   hideBlockedOffers,
   INITIAL_MERCHANT_LIMIT,
+  isAdmissiblePrice,
   isBlockableMerchantName,
   isOfferBlocked,
   MAX_BLOCKED_MERCHANTS,
@@ -55,7 +56,15 @@ import {
   type AlertSettingsIssue,
 } from "@/lib/alert-settings";
 import { insertTemplateVariable } from "@/lib/alert-template";
-import { appendHistoryDb, extractHistorySample, loadHistoryDbSettings, recordHistorySample } from "@/lib/history";
+import {
+  appendHistoryDb,
+  extractHistorySample,
+  loadHistoryAdPosition,
+  loadHistoryDbSettings,
+  recordHistorySample,
+  saveHistoryAdPosition,
+  syncHistoryAdPositionFromDb,
+} from "@/lib/history";
 import {
   buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
@@ -1148,7 +1157,7 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
         const best = (market:QuotesPayload, side:"buy"|"sell"):Price|null => {
           const offers = market.exchanges.flatMap(row => {
             const quote = row[side];
-            return quote.status === "live" ? quote.offers : [];
+            return quote.status === "live" ? quote.offers.filter(o => isAdmissiblePrice(o.price, o.fiat)) : [];
           });
           offers.sort((a,b)=>side === "buy" ? a.price-b.price : b.price-a.price);
           const offer=offers[0];
@@ -1480,21 +1489,37 @@ export default function HomePage() {
   }, [visibleQuotes]);
 
   // Record every successful refresh into this browser's price history, so the
-  // /chart page can plot and analyse it later. When a database is configured
-  // there, the same sample is sent to it as well; recording never throws and
-  // never delays the refresh either way.
+  // /chart page can plot and analyse it later. The recorded price is the
+  // selected ad (ad #2 by default), the same in localStorage and in the
+  // database. When a database is configured there, the same sample is sent to
+  // it as well; recording never throws and never delays the refresh either way.
   useEffect(() => {
     if (!visibleQuotes) return;
-    const sample = extractHistorySample(visibleQuotes);
+    const adPosition = loadHistoryAdPosition();
+    const sample = extractHistorySample(visibleQuotes, Date.now(), adPosition);
     if (!sample) return;
-    recordHistorySample(visibleQuotes);
+    recordHistorySample(visibleQuotes, Date.now(), adPosition);
     const database = loadHistoryDbSettings();
     if (database) void appendHistoryDb(database, [sample]);
   }, [visibleQuotes]);
 
+  // Mirror the tracked-ad position into the server cookie (so price-move
+  // alerts watch the same ad) and adopt the database's saved copy when one is
+  // connected — the database is authoritative across browsers.
+  useEffect(() => {
+    saveHistoryAdPosition(loadHistoryAdPosition());
+    const database = loadHistoryDbSettings();
+    if (database) void syncHistoryAdPositionFromDb(database).catch(() => undefined);
+  }, []);
+
   const { bestBuy, bestSell, spreadValue, spreadPercent, profitPerThousandValue, liveSides } = useMemo(() => {
-    const allBuy = (visibleQuotes?.exchanges ?? []).flatMap((exchange) => exchange.buy.offers);
-    const allSell = (visibleQuotes?.exchanges ?? []).flatMap((exchange) => exchange.sell.offers);
+    // Out-of-band USD ads (see USD_ADMISSIBLE_*) never feed the spread summary.
+    const allBuy = (visibleQuotes?.exchanges ?? [])
+      .flatMap((exchange) => exchange.buy.offers)
+      .filter((offer) => isAdmissiblePrice(offer.price, offer.fiat));
+    const allSell = (visibleQuotes?.exchanges ?? [])
+      .flatMap((exchange) => exchange.sell.offers)
+      .filter((offer) => isAdmissiblePrice(offer.price, offer.fiat));
     const buy = allBuy.slice().sort((left, right) => left.price - right.price)[0];
     const sell = allSell.slice().sort((left, right) => right.price - left.price)[0];
     const spread = buy && sell ? sell.price - buy.price : null;

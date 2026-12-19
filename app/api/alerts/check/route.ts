@@ -7,6 +7,7 @@ import {
 } from "@/lib/price-alerts";
 import { readMerchantBlocklistCookie, type MerchantBlocklistSettings } from "@/lib/blocklist";
 import { loadSideQuote } from "@/lib/exchanges";
+import { readAdPositionCookie } from "@/lib/history";
 import {
   DEFAULT_BLOCKED_MERCHANTS,
   EXCHANGES,
@@ -63,12 +64,15 @@ async function handle(request: Request) {
   const config = getArbitrageAlertConfig();
   const priceMoveConfig = getPriceMoveAlertConfig();
 
-  const cookieBlocklist = readMerchantBlocklistCookie(request.headers.get("cookie"));
+  const cookieHeader = request.headers.get("cookie");
+  const cookieBlocklist = readMerchantBlocklistCookie(cookieHeader);
   const blocklist: MerchantBlocklistSettings = cookieBlocklist ?? {
     enabled: true,
     merchants: normalizeBlockedMerchants(DEFAULT_BLOCKED_MERCHANTS),
   };
   const blockedMerchants = blocklist.enabled ? blocklist.merchants : [];
+  // The browser's tracked-ad position; a cookieless cron falls back to #2.
+  const adPosition = readAdPositionCookie(cookieHeader);
 
   const results = [];
   for (const fiat of fiats) {
@@ -82,7 +86,7 @@ async function handle(request: Request) {
       }),
     );
     const result = await notifyArbitrageOpportunities(exchanges, fiat, { config, force });
-    const priceMoves = await notifyPriceMovements(exchanges, fiat, { config: priceMoveConfig, force });
+    const priceMoves = await notifyPriceMovements(exchanges, fiat, { config: priceMoveConfig, force, adPosition });
     results.push({
       fiat,
       opportunities: result.opportunities,

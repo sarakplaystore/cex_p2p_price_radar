@@ -1,4 +1,4 @@
-import { EXCHANGES, bestSideOffer, type ExchangeId, type FiatCurrency, type QuotesPayload } from "./p2p";
+import { EXCHANGES, DEFAULT_AD_POSITION, MAX_AD_POSITION, sideOfferAtPosition, type ExchangeId, type FiatCurrency, type QuotesPayload } from "./p2p";
 
 /** localStorage key holding the recorded P2P price history. */
 export const HISTORY_STORAGE_KEY = "p2p_radar_history";
@@ -76,17 +76,22 @@ function isPrice(value: unknown): value is number {
 const EXCHANGE_IDS: readonly ExchangeId[] = EXCHANGES.map((exchange) => exchange.id);
 
 /**
- * One history row from a quotes payload: the best ad per exchange on each
- * side, exactly what the dashboard is showing right now.
+ * One history row from a quotes payload: the selected ad per exchange on
+ * each side — ad #2 by default (the dashboard's second card), clamped to
+ * the closest live ad when fewer are available.
  */
-export function extractHistorySample(payload: QuotesPayload, at = Date.now()): HistorySample | null {
+export function extractHistorySample(
+  payload: QuotesPayload,
+  at = Date.now(),
+  adPosition: number = DEFAULT_AD_POSITION,
+): HistorySample | null {
   const buy: Partial<Record<ExchangeId, number>> = {};
   const sell: Partial<Record<ExchangeId, number>> = {};
   for (const quote of payload.exchanges) {
-    const bestBuy = bestSideOffer(quote, "buy");
-    if (bestBuy) buy[quote.id] = bestBuy.price;
-    const bestSell = bestSideOffer(quote, "sell");
-    if (bestSell) sell[quote.id] = bestSell.price;
+    const buyOffer = sideOfferAtPosition(quote, "buy", adPosition);
+    if (buyOffer) buy[quote.id] = buyOffer.price;
+    const sellOffer = sideOfferAtPosition(quote, "sell", adPosition);
+    if (sellOffer) sell[quote.id] = sellOffer.price;
   }
   if (Object.keys(buy).length === 0 && Object.keys(sell).length === 0) return null;
   return { t: at, fiat: payload.fiat, buy, sell };
@@ -280,10 +285,12 @@ export function clearStoredHistory(): void {
 /**
  * Record what the dashboard is showing into this browser's history. Any
  * storage failure is swallowed: recording must never break a refresh.
+ * Without an explicit position the saved selection is used, so the browser
+ * copy and the database copy always record the same ad.
  */
-export function recordHistorySample(payload: QuotesPayload, now = Date.now()): HistoryStore | null {
+export function recordHistorySample(payload: QuotesPayload, now = Date.now(), adPosition?: number): HistoryStore | null {
   try {
-    const sample = extractHistorySample(payload, now);
+    const sample = extractHistorySample(payload, now, adPosition ?? loadHistoryAdPosition());
     if (!sample) return null;
     const store = appendSample(loadHistory(), sample, now);
     saveHistory(store);
@@ -291,6 +298,79 @@ export function recordHistorySample(payload: QuotesPayload, now = Date.now()): H
   } catch {
     return null;
   }
+}
+
+// ---- Which ad the tracking follows -----------------------------------------
+
+/** localStorage key for the selected ad position (1-based). */
+export const HISTORY_AD_POSITION_KEY = "p2p_radar_history_ad";
+/**
+ * The same number as a cookie, so the server-side routes (/api/quotes,
+ * /api/alerts/check) can read it — they cannot see localStorage. Mirrors the
+ * merchant blocklist cookie pattern; written by the page, never HttpOnly.
+ */
+export const AD_POSITION_COOKIE = "p2p_ad_position";
+/** Key the database stores the position under ({@link HISTORY_AD_POSITION_PREF}). */
+export const HISTORY_AD_POSITION_PREF = "adPosition";
+
+/**
+ * Turn a stored candidate (string or number) into a usable position: finite
+ * values clamp into 1..MAX_AD_POSITION; anything else is absent/unusable.
+ */
+export function parseAdPosition(raw: unknown): number | null {
+  let n: number;
+  if (typeof raw === "number") n = raw;
+  else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
+  else return null;
+  if (!Number.isFinite(n)) return null;
+  return Math.min(Math.max(Math.trunc(n), 1), MAX_AD_POSITION);
+}
+
+/** The position saved in this browser; the default when absent or unusable. */
+export function loadHistoryAdPosition(): number {
+  const storage = browserStorage();
+  if (!storage) return DEFAULT_AD_POSITION;
+  try {
+    return parseAdPosition(storage.getItem(HISTORY_AD_POSITION_KEY)) ?? DEFAULT_AD_POSITION;
+  } catch {
+    return DEFAULT_AD_POSITION;
+  }
+}
+
+/**
+ * Persist the position for this browser and mirror it into the server cookie.
+ * Returns the clamped value that was saved.
+ */
+export function saveHistoryAdPosition(position: unknown): number {
+  const parsed = parseAdPosition(position) ?? DEFAULT_AD_POSITION;
+  const storage = browserStorage();
+  if (storage) {
+    try {
+      storage.setItem(HISTORY_AD_POSITION_KEY, String(parsed));
+    } catch {
+      // Storage unavailable: the cookie and the in-memory value still apply.
+    }
+  }
+  try {
+    if (typeof document !== "undefined") {
+      document.cookie = `${AD_POSITION_COOKIE}=${parsed}; path=/; max-age=31536000; samesite=lax`;
+    }
+  } catch {
+    // No document (SSR): localStorage already carries the value.
+  }
+  return parsed;
+}
+
+/** The position a `Cookie:` request header carries; the default when absent. */
+export function readAdPositionCookie(cookieHeader: string | null | undefined): number {
+  if (!cookieHeader) return DEFAULT_AD_POSITION;
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() !== AD_POSITION_COOKIE) continue;
+    return parseAdPosition(part.slice(separator + 1).trim()) ?? DEFAULT_AD_POSITION;
+  }
+  return DEFAULT_AD_POSITION;
 }
 
 export const HISTORY_RANGES = ["24h", "1W", "1M", "1Y", "All"] as const;
@@ -557,4 +637,34 @@ export async function readHistoryDb(settings: HistoryDbSettings, since: number |
 export async function clearHistoryDb(settings: HistoryDbSettings): Promise<boolean> {
   const result = await historyDbRequest<{ ok: true }>(settings, { op: "clear" });
   return result.ok;
+}
+
+/** Read one short preference from the connected database; null when absent or unreachable. */
+export async function readHistoryPrefDb(settings: HistoryDbSettings, key: string): Promise<string | null> {
+  const result = await historyDbRequest<{ ok: true; value: string | null }>(settings, {
+    op: "prefs",
+    action: "get",
+    key,
+  });
+  return result.ok ? (result.data.value ?? null) : null;
+}
+
+/** Store one short preference in the connected database. */
+export async function writeHistoryPrefDb(settings: HistoryDbSettings, key: string, value: string): Promise<boolean> {
+  const result = await historyDbRequest<{ ok: true }>(settings, { op: "prefs", action: "set", key, value });
+  return result.ok;
+}
+
+/**
+ * The database is authoritative for the tracked-ad position when one is
+ * connected: pull its stored value into this browser (localStorage + cookie)
+ * so a fresh browser records the same ad as before. Returns the position it
+ * applied, or null when the database has no usable value yet.
+ */
+export async function syncHistoryAdPositionFromDb(settings: HistoryDbSettings): Promise<number | null> {
+  const raw = await readHistoryPrefDb(settings, HISTORY_AD_POSITION_PREF);
+  if (raw === null) return null;
+  const position = parseAdPosition(raw);
+  if (position === null) return null;
+  return saveHistoryAdPosition(position);
 }

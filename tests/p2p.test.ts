@@ -100,16 +100,17 @@ test("OKX user buy/sell selects the matching advertiser-side list", () => {
   assert.equal(extractOkxRows(payload, "sell")[0]?.id, "advertiser-buys");
 });
 
-test("OKX USD buy quote includes ABA ads outside the former price range", async () => {
+test("OKX USD buy quote keeps ABA ads inside 0.985-1.022 and drops the rest; KHR has no band", async () => {
   const originalFetch = globalThis.fetch;
   const payload = {
     code: "0",
     data: {
       sell: [
-        { id: "below-range", price: "0.89", merchantId: "below-merchant", nickName: "Below", paymentMethods: ["ACLEDA Bank", "ABA Bank"] },
-        { id: "range-min", price: "0.9", merchantId: "min-merchant", nickName: "Min", paymentMethods: ["ACLEDA Bank"] },
-        { id: "range-max", price: "1.015", merchantId: "max-merchant", nickName: "Max", paymentMethods: ["ABA Bank"] },
-        { id: "above-range", price: "1.016", merchantId: "above-merchant", nickName: "Above", paymentMethods: ["ABA Bank"] },
+        { id: "below-range", price: "0.984", merchantId: "below-merchant", nickName: "Below", paymentMethods: ["ABA Bank"] },
+        { id: "non-aba", price: "1.000", merchantId: "non-aba-merchant", nickName: "NonAba", paymentMethods: ["ACLEDA Bank"] },
+        { id: "range-min", price: "0.985", merchantId: "min-merchant", nickName: "Min", paymentMethods: ["ABA Bank"] },
+        { id: "range-max", price: "1.022", merchantId: "max-merchant", nickName: "Max", paymentMethods: ["ABA Bank"] },
+        { id: "above-range", price: "1.023", merchantId: "above-merchant", nickName: "Above", paymentMethods: ["ABA Bank"] },
       ],
       buy: [],
     },
@@ -124,12 +125,13 @@ test("OKX USD buy quote includes ABA ads outside the former price range", async 
   try {
     const quote = await loadSideQuote("okx", "buy", "USD");
     assert.equal(quote.status, "live");
-    assert.deepEqual(quote.offers.map((item) => item.id), [
-      "below-range",
-      "range-max",
-      "above-range",
-    ]);
-    assert.deepEqual(quote.offers[0]?.paymentMethods, ["ACLEDA Bank", "ABA Bank"]);
+    // USD: the band applies, and so does the ABA filter.
+    assert.deepEqual(quote.offers.map((item) => item.id), ["range-min", "range-max"]);
+    assert.deepEqual(quote.offers[0]?.paymentMethods, ["ABA Bank"]);
+
+    // KHR: no price band — every ABA ad passes, wherever it is priced.
+    const khr = await loadSideQuote("okx", "buy", "KHR");
+    assert.deepEqual(khr.offers.map((item) => item.id), ["below-range", "range-min", "range-max", "above-range"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -160,8 +162,8 @@ test("OKX USD Sell quote hides the default blocked merchants unless the blocklis
     code: "0",
     data: {
       buy: [
-        { id: "king", price: "1.350", merchantId: "okx-king", nickName: "KingXchanger001", paymentMethods: ["ABA Bank"] },
-        { id: "local", price: "1.340", merchantId: "okx-local", nickName: "Localcambodiapayeer", paymentMethods: ["ABA Bank"] },
+        { id: "king", price: "1.004", merchantId: "okx-king", nickName: "KingXchanger001", paymentMethods: ["ABA Bank"] },
+        { id: "local", price: "1.003", merchantId: "okx-local", nickName: "Localcambodiapayeer", paymentMethods: ["ABA Bank"] },
         { id: "fast", price: "1.003", merchantId: "okx-fast", nickName: "Fast_sonic", paymentMethods: ["Wing Money"] },
       ],
       sell: [],
@@ -196,7 +198,7 @@ test("quotes API returns only ABA ads for every exchange, side, and fiat", async
   function ads(aba: Record<string, unknown>, other: Record<string, unknown>) {
     return [
       { id: "other", price: "1.0", nickName: "ABA Trader", ...other },
-      { id: "aba", price: "1.1", nickName: "Multi-bank trader", ...aba },
+      { id: "aba", price: "1.01", nickName: "Multi-bank trader", ...aba },
       { id: "missing", price: "1.2", nickName: "No listed method", paymentRemark: "No ABA transfers" },
     ];
   }
@@ -246,7 +248,7 @@ test("quotes API returns only ABA ads for every exchange, side, and fiat", async
 test("quotes API applies the posted merchant blocklist", async (t) => {
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
-    const ad = { id: "aba", price: "1.1", nickName: "Multi-bank trader" };
+    const ad = { id: "aba", price: "1.01", nickName: "Multi-bank trader" };
     if (url.hostname === "p2p.binance.com") {
       return Response.json({ code: "000000", data: [{ adv: { ...ad, tradeMethods: [{ tradeMethodName: "ABA Bank" }] } }] });
     }

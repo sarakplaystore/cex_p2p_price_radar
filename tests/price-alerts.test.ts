@@ -22,6 +22,7 @@ import {
 import {
   findArbitrageOpportunities,
   type ExchangeQuote,
+  type FiatCurrency,
   type P2POffer,
 } from "../lib/p2p";
 
@@ -50,6 +51,7 @@ function quote(
   sellPrice: number | null,
   id: ExchangeQuote["id"] = "okx",
   merchants: { buy?: string; sell?: string } = {},
+  fiat: FiatCurrency = "USD",
 ): ExchangeQuote {
   return {
     id,
@@ -58,7 +60,7 @@ function quote(
       : {
           status: "live",
           offers: [
-            offer({ price: buyPrice, merchantName: merchants.buy ?? "Buyer", side: "buy", exchange: id }),
+            offer({ price: buyPrice, merchantName: merchants.buy ?? "Buyer", side: "buy", exchange: id, fiat }),
           ],
         },
     sell: sellPrice === null
@@ -66,7 +68,7 @@ function quote(
       : {
           status: "live",
           offers: [
-            offer({ price: sellPrice, merchantName: merchants.sell ?? "Seller", side: "sell", exchange: id }),
+            offer({ price: sellPrice, merchantName: merchants.sell ?? "Seller", side: "sell", exchange: id, fiat }),
           ],
         },
   };
@@ -154,9 +156,9 @@ test("price tracking honours the percent and absolute thresholds, and drifts acc
   assert.equal(movement.previousPrice, 1);
 
   resetPriceMoveAlertState();
-  trackPriceMovements([quote(4000, 4010)], "USD");
-  assert.deepEqual(trackPriceMovements([quote(4000.5, 4010)], "USD", { minMoveAbsolute: 1 }), []);
-  const [absolute] = trackPriceMovements([quote(4001, 4010)], "USD", { minMoveAbsolute: 1 });
+  trackPriceMovements([quote(4000, 4010, "okx", {}, "KHR")], "KHR");
+  assert.deepEqual(trackPriceMovements([quote(4000.5, 4010, "okx", {}, "KHR")], "KHR", { minMoveAbsolute: 1 }), []);
+  const [absolute] = trackPriceMovements([quote(4001, 4010, "okx", {}, "KHR")], "KHR", { minMoveAbsolute: 1 });
   assert.ok(absolute);
   assert.equal(absolute.previousPrice, 4000);
 });
@@ -193,9 +195,9 @@ test("the default price move message names the exchange, side, prices, and merch
 
 test("a custom template renders every placeholder, case-insensitively", () => {
   resetPriceMoveAlertState();
-  trackPriceMovements([quote(4000, 4020, "okx", { buy: "Khmer Trader" })], "KHR");
+  trackPriceMovements([quote(4000, 4020, "okx", { buy: "Khmer Trader" }, "KHR")], "KHR");
   const [movement] = trackPriceMovements(
-    [quote(3990, 4020, "okx", { buy: "Khmer Trader" })],
+    [quote(3990, 4020, "okx", { buy: "Khmer Trader" }, "KHR")],
     "KHR",
   );
   assert.ok(movement);

@@ -95,11 +95,19 @@ export function findArbitrageOpportunities(
   for (const { id, buy, sell } of exchanges) {
     if (buy.status !== "live" || sell.status !== "live") continue;
     const bestBuy = buy.offers.reduce<P2POffer | null>(
-      (best, offer) => (best === null || offer.price < best.price ? offer : best),
+      (best, offer) =>
+        isAdmissiblePrice(offer.price, offer.fiat) &&
+        (best === null || offer.price < best.price)
+          ? offer
+          : best,
       null,
     );
     const bestSell = sell.offers.reduce<P2POffer | null>(
-      (best, offer) => (best === null || offer.price > best.price ? offer : best),
+      (best, offer) =>
+        isAdmissiblePrice(offer.price, offer.fiat) &&
+        (best === null || offer.price > best.price)
+          ? offer
+          : best,
       null,
     );
     if (!bestBuy || !bestSell || bestBuy.price <= 0) continue;
@@ -131,8 +139,11 @@ export function exchangeSpread(
   quote: ExchangeQuote,
 ): { spread: number; spreadPercent: number; profitPerThousand: number } | null {
   if (quote.buy.status !== "live" || quote.sell.status !== "live") return null;
-  const buyPrice = Math.min(...quote.buy.offers.map((offer) => offer.price));
-  const sellPrice = Math.max(...quote.sell.offers.map((offer) => offer.price));
+  const buyPrices = quote.buy.offers.filter((offer) => isAdmissiblePrice(offer.price, offer.fiat)).map((offer) => offer.price);
+  const sellPrices = quote.sell.offers.filter((offer) => isAdmissiblePrice(offer.price, offer.fiat)).map((offer) => offer.price);
+  if (buyPrices.length === 0 || sellPrices.length === 0) return null;
+  const buyPrice = Math.min(...buyPrices);
+  const sellPrice = Math.max(...sellPrices);
   if (!Number.isFinite(buyPrice) || !Number.isFinite(sellPrice) || buyPrice <= 0) return null;
   const spread = sellPrice - buyPrice;
   return {
@@ -164,14 +175,15 @@ export interface AlertStatusSummary {
 
 /**
  * The best ad for a side: cheapest when buying USDT, dearest when selling it.
- * Only live sides with a usable price can produce an offer.
+ * Only live sides with a usable, in-range price can produce an offer, so an
+ * out-of-band USD listing never becomes "the market best".
  */
 export function bestSideOffer(quote: ExchangeQuote, side: P2PSide): P2POffer | null {
   const sideQuote = side === "buy" ? quote.buy : quote.sell;
   if (sideQuote.status !== "live") return null;
   let best: P2POffer | null = null;
   for (const offer of sideQuote.offers) {
-    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
+    if (!isAdmissiblePrice(offer.price, offer.fiat)) continue;
     if (best === null || (side === "buy" ? offer.price < best.price : offer.price > best.price)) {
       best = offer;
     }
@@ -596,19 +608,41 @@ export function hasAbaBankPayment(paymentMethods: readonly string[]): boolean {
 }
 
 /**
- * Filter to ABA-only offers, rank best price first, and keep one ad per trader.
- * For a user buying USDT, lower is better; for a user selling USDT, higher is better.
+ * USD ads outside this band are treated as unusable (bait or scam listings)
+ * and skipped by every price pick — dashboard, alerts, and chart history.
+ * KHR ads have no band: their prices run in the thousands per USDT.
  */
-export function selectTopMerchants(
-  offers: P2POffer[],
-  side: P2PSide,
-  limit = INITIAL_MERCHANT_LIMIT,
-): P2POffer[] {
+export const USD_ADMISSIBLE_MIN = 0.985;
+export const USD_ADMISSIBLE_MAX = 1.022;
+/**
+ * Which ranked ad every position-aware price pick tracks by default: #2 —
+ * the dashboard's second card — so a bait-priced first ad never drives the
+ * history or the price-move alerts.
+ */
+export const DEFAULT_AD_POSITION = 2;
+/** Highest selectable ad position, matching the merchant paging cap. */
+export const MAX_AD_POSITION = MAX_MERCHANTS_PER_SIDE;
+
+/** Whether an ad's price is usable for its fiat market (see USD_ADMISSIBLE_*). */
+export function isAdmissiblePrice(price: number, fiat: FiatCurrency): boolean {
+  if (!Number.isFinite(price) || price <= 0) return false;
+  if (fiat !== "USD") return true;
+  return price >= USD_ADMISSIBLE_MIN && price <= USD_ADMISSIBLE_MAX;
+}
+
+/**
+ * Rank a side's offers: usable admissible price, ABA payment, best price
+ * first, one ad per trader. For a user buying USDT, lower is better; for a
+ * user selling USDT, higher is better. Every position-aware pick reads this
+ * ranking, so "ad #2" means the second card the dashboard would show.
+ */
+export function rankSideOffers(offers: readonly P2POffer[], side: P2PSide): P2POffer[] {
   const ranked = offers
     .filter(
       (offer) =>
         Number.isFinite(offer.price) &&
         offer.price > 0 &&
+        isAdmissiblePrice(offer.price, offer.fiat) &&
         hasAbaBankPayment(offer.paymentMethods),
     )
     .slice()
@@ -628,10 +662,39 @@ export function selectTopMerchants(
 
     seenMerchants.add(merchantKey);
     selected.push(offer);
-    if (selected.length === limit) break;
   }
 
   return selected;
+}
+
+/** The top `limit` of the shared ranking; see {@link rankSideOffers}. */
+export function selectTopMerchants(
+  offers: P2POffer[],
+  side: P2PSide,
+  limit = INITIAL_MERCHANT_LIMIT,
+): P2POffer[] {
+  if (limit <= 0) return [];
+  return rankSideOffers(offers, side).slice(0, limit);
+}
+
+/**
+ * The Nth-ranked ad for a side (1-based), after the same filters the
+ * dashboard ranks with. Positions beyond the live list clamp to the closest
+ * available ad, so a thin market keeps a continuous price instead of a gap;
+ * a non-positive or non-finite position clamps to the first.
+ */
+export function sideOfferAtPosition(
+  quote: ExchangeQuote,
+  side: P2PSide,
+  position: number,
+): P2POffer | null {
+  const sideQuote = side === "buy" ? quote.buy : quote.sell;
+  if (sideQuote.status !== "live") return null;
+  const ranked = rankSideOffers(sideQuote.offers, side);
+  if (ranked.length === 0) return null;
+  const wanted = Number.isFinite(position) ? Math.trunc(position) : DEFAULT_AD_POSITION;
+  const index = Math.min(Math.max(wanted, 1), ranked.length) - 1;
+  return ranked[index] ?? null;
 }
 
 export function normalizeCompletionRate(value: unknown): number | null {

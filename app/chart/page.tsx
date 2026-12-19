@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { FiatCurrency } from "@/lib/p2p";
+import { DEFAULT_AD_POSITION, MAX_AD_POSITION, type FiatCurrency } from "@/lib/p2p";
 import {
+  HISTORY_AD_POSITION_PREF,
   HISTORY_DB_LABELS,
   HISTORY_DB_PLACEHOLDERS,
   HISTORY_DB_DRIVERS,
@@ -19,13 +20,17 @@ import {
   formatAxisPrice,
   formatHistoryPrice,
   loadHistory,
+  loadHistoryAdPosition,
   loadHistoryDbSettings,
   normalizeHistoryDbSettings,
   rangeStart,
   readHistoryDb,
+  saveHistoryAdPosition,
   saveHistoryDbSettings,
   seriesPoints,
+  syncHistoryAdPositionFromDb,
   testHistoryDb,
+  writeHistoryPrefDb,
   type HistoryDbDriver,
   type HistoryDbSettings,
   type HistoryPoint,
@@ -44,10 +49,40 @@ const SERIES_DEFS: readonly { key: HistorySeriesKey; label: string; color: strin
   { key: "bitget", label: "Bitget", color: "#19c6b3" },
 ];
 
-const SIDES: readonly { key: HistorySide; label: string; hint: string }[] = [
-  { key: "buy", label: "Buy", hint: "cheapest ad to buy USDT" },
-  { key: "sell", label: "Sell", hint: "highest ad selling USDT" },
+/** 1st, 2nd, 3rd, 4th… for the caption's wording of the tracked position. */
+function ordinal(position: number): string {
+  const mod100 = position % 100;
+  const suffix =
+    mod100 >= 11 && mod100 <= 13
+      ? "th"
+      : position % 10 === 1
+        ? "st"
+        : position % 10 === 2
+          ? "nd"
+          : position % 10 === 3
+            ? "rd"
+            : "th";
+  return `${position}${suffix}`;
+}
+
+const SIDES: readonly { key: HistorySide; label: string; hint: (position: number) => string }[] = [
+  {
+    key: "buy",
+    label: "Buy",
+    hint: (position) => (position === 1 ? "cheapest ad to buy USDT" : `${ordinal(position)}-cheapest ad to buy USDT`),
+  },
+  {
+    key: "sell",
+    label: "Sell",
+    hint: (position) => (position === 1 ? "highest ad selling USDT" : `${ordinal(position)}-highest ad selling USDT`),
+  },
 ];
+
+/** Legend, tooltip, and export label; the cross-exchange line names the tracked ad. */
+function seriesLabel(def: (typeof SERIES_DEFS)[number], position: number): string {
+  if (def.key !== "best") return def.label;
+  return position === 1 ? "Market best" : `Market best · ad #${position}`;
+}
 
 const EMPTY_STORE: HistoryStore = { version: HISTORY_VERSION, samples: [] };
 const MAX_DRAWN_POINTS = 700;
@@ -122,18 +157,50 @@ export default function ChartPage() {
   const [draftUrl, setDraftUrl] = useState("");
   const [storageStatus, setStorageStatus] = useState<StorageStatus>({ kind: "idle" });
   const [storageNote, setStorageNote] = useState<string | null>(null);
+  const [adPosition, setAdPosition] = useState(DEFAULT_AD_POSITION);
+  const [positionNote, setPositionNote] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const settingsDialogRef = useRef<HTMLDivElement | null>(null);
 
-  // Pick up a database connection saved earlier (by this or another tab).
+  // Pick up the tracked-ad position and a database connection saved earlier
+  // (by this or another tab). With a database connected its saved position
+  // wins, so every browser records the same ad.
   useEffect(() => {
+    setAdPosition(saveHistoryAdPosition(loadHistoryAdPosition()));
     const settings = loadHistoryDbSettings();
     if (!settings) return;
     setDbSettings(settings);
     setDraftDriver(settings.driver);
     setDraftUrl(settings.url);
+    void syncHistoryAdPositionFromDb(settings).then((position) => {
+      if (position === null) return;
+      setAdPosition(position);
+      setPositionNote(`Ad #${position} loaded from the database.`);
+    });
   }, []);
+
+  // Apply a new tracked ad immediately: localStorage + server cookie now,
+  // and the database too when one is connected.
+  const changeAdPosition = useCallback(
+    (raw: string) => {
+      const position = saveHistoryAdPosition(raw);
+      setAdPosition(position);
+      const database = dbSettings;
+      if (database) {
+        void writeHistoryPrefDb(database, HISTORY_AD_POSITION_PREF, String(position)).then((saved) => {
+          setPositionNote(
+            saved
+              ? `History and price-move alerts now follow ad #${position} — saved to this browser and the database.`
+              : `History and price-move alerts now follow ad #${position} — saved to this browser (the database was unreachable).`,
+          );
+        });
+      } else {
+        setPositionNote(`History and price-move alerts now follow ad #${position} — saved to this browser.`);
+      }
+    },
+    [dbSettings],
+  );
 
   // The Settings dialog behaves like a modal: focus lands on it, Escape
   // closes it, the page behind does not scroll, and focus returns to the
@@ -345,7 +412,7 @@ export default function ChartPage() {
       series: seriesData.map((entry) => ({
         key: entry.def.key,
         side,
-        label: entry.def.label,
+        label: seriesLabel(entry.def, adPosition),
         stats: entry.stats,
         points: entry.points,
       })),
@@ -359,7 +426,7 @@ export default function ChartPage() {
     URL.revokeObjectURL(url);
     setActionNote(`Exported ${fiatSamples.length} ${fiat} samples for later analysis.`);
     setSettingsOpen(false);
-  }, [fiat, range, fiatSamples, seriesData, side]);
+  }, [fiat, range, fiatSamples, seriesData, side, adPosition]);
 
   const clearHistory = useCallback(() => {
     const where = dbSettings ? "from the database and this browser" : "for both fiat markets";
@@ -468,9 +535,12 @@ export default function ChartPage() {
               USDT/{fiat} P2P price <span>chart</span>
             </h1>
             <p>
-              Best ABA Bank ad per exchange, recorded from the dashboard every 30 seconds and saved in this
-              browser — or, if you connect one, an optional SQL database — for later analysis.{" "}
-              {SIDES.find((entry) => entry.key === side)?.hint}.
+              {adPosition === 1
+                ? "Best ABA Bank ad per exchange"
+                : `${ordinal(adPosition)}-ranked ABA Bank ad per exchange`}
+              , recorded from the dashboard every 30 seconds and saved in this browser — or, if you connect one,
+              an optional SQL database — for later analysis.{" "}
+              {SIDES.find((entry) => entry.key === side)?.hint(adPosition)}.
             </p>
           </div>
           <div className="chart-actions">
@@ -519,7 +589,7 @@ export default function ChartPage() {
                   onClick={() => toggleSeries(def.key)}
                 >
                   <span className="chart-chip-dot" style={{ background: def.color }} />
-                  {def.label}
+                  {seriesLabel(def, adPosition)}
                 </button>
               );
             })}
@@ -718,7 +788,7 @@ export default function ChartPage() {
                     <div className="chart-tooltip-row" key={row.entry.def.key}>
                       <span className="chart-tooltip-label">
                         <span className="chart-chip-dot" style={{ background: row.entry.def.color }} />
-                        {row.entry.def.label}
+                        {seriesLabel(row.entry.def, adPosition)}
                       </span>
                       <b>{formatHistoryPrice(row.point.v, fiat)}</b>
                     </div>
@@ -876,6 +946,31 @@ export default function ChartPage() {
                   machine or a server with disk); PostgreSQL and MySQL suit hosted deployments such as Vercel.
                   Browser storage is never deleted when you connect or disconnect a database.
                 </small>
+              </section>
+
+              <section className="chart-settings-section" aria-label="Tracked ad">
+                <h3>
+                  Tracked ad
+                  <span className="chart-settings-source">Ad #{adPosition}</span>
+                </h3>
+                <p>
+                  Which ABA ad the chart history records — and which ad the price-move alerts watch. Ad #1 is the
+                  best price (what the dashboard&apos;s first card shows); #2 is the second card, the default, so a
+                  bait-priced first ad never drives the numbers. When fewer ads are live, the closest available ad
+                  is used.
+                </p>
+                <label className="chart-storage-url">
+                  <span>Ad position</span>
+                  <select value={adPosition} onChange={(event) => changeAdPosition(event.target.value)}>
+                    {Array.from({ length: Math.min(MAX_AD_POSITION, 10) }, (_, index) => index + 1).map((position) => (
+                      <option key={position} value={position}>
+                        Ad #{position}
+                        {position === 1 ? " (best)" : position === 2 ? " (second)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <small>{positionNote ?? "Saved in this browser — and in the database when one is connected, so every browser records the same ad."}</small>
               </section>
 
               <section className="chart-settings-section" aria-label="History data">

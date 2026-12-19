@@ -11,7 +11,8 @@ import {
   type TelegramConfig,
 } from "./alerts";
 import {
-  bestSideOffer,
+  DEFAULT_AD_POSITION,
+  sideOfferAtPosition,
   type ExchangeId,
   type ExchangeQuote,
   type FiatCurrency,
@@ -19,7 +20,8 @@ import {
 } from "./p2p";
 
 /**
- * Price-move alerts: watch the best ABA price on each exchange, both sides,
+ * Price-move alerts: watch the selected ABA ad on each exchange (ad #2 by
+ * default — the tracked position from the dashboard's cookie), both sides,
  * and message Telegram whenever it moves enough since the last alert.
  *
  * Unlike the arbitrage alert (which needs a crossed market), this fires on a
@@ -102,21 +104,27 @@ export function resetPriceMoveAlertState(): void {
 
 const lastAlertedAt = new Map<string, number>();
 
-function priceKey(exchange: ExchangeId, fiat: FiatCurrency, side: P2PSide): string {
-  return `${exchange}:${fiat}:${side}`;
+function priceKey(exchange: ExchangeId, fiat: FiatCurrency, side: P2PSide, adPosition: number): string {
+  // The position is part of the key, so switching ads starts a fresh baseline
+  // instead of comparing ad #1's price with ad #2's.
+  return `${exchange}:${fiat}:${side}:ad${adPosition}`;
 }
 
 export interface TrackPriceOptions {
   sides?: readonly P2PSide[];
   minMovePercent?: number;
   minMoveAbsolute?: number;
+  /** Which ranked ad to watch (1-based); defaults to the tracked position (#2). */
+  adPosition?: number;
 }
 
 /**
- * Compare the current best prices against the baselines and return the moves
- * that meet the thresholds. A move that does not meet them leaves its baseline
- * alone, so small drifts accumulate instead of resetting the comparison.
- * The first observation of a price only records a baseline.
+ * Compare the current selected-ad prices against the baselines and return the
+ * moves that meet the thresholds. The selected ad is the position-aware pick
+ * (ad #2 by default — the dashboard's second card), so a bait-priced first ad
+ * never triggers a "price move". A move that does not meet the thresholds
+ * leaves its baseline alone, so small drifts accumulate instead of resetting
+ * the comparison. The first observation of a price only records a baseline.
  */
 export function trackPriceMovements(
   exchanges: readonly ExchangeQuote[],
@@ -126,46 +134,47 @@ export function trackPriceMovements(
   const sides = options.sides ?? TRACKED_SIDES;
   const minMovePercent = options.minMovePercent ?? 0;
   const minMoveAbsolute = options.minMoveAbsolute ?? 0;
+  const adPosition = options.adPosition ?? DEFAULT_AD_POSITION;
   const movements: PriceMovement[] = [];
 
   for (const quote of exchanges) {
     for (const side of sides) {
-      const best = bestSideOffer(quote, side);
+      const tracked = sideOfferAtPosition(quote, side, adPosition);
       // An unavailable side keeps its old baseline, so the next live price is
       // still compared with the last price this bot actually saw.
-      if (!best) continue;
+      if (!tracked) continue;
 
-      const key = priceKey(quote.id, fiat, side);
+      const key = priceKey(quote.id, fiat, side, adPosition);
       const previous = trackedPrices.get(key);
       if (!previous) {
-        trackedPrices.set(key, { price: best.price, merchant: best.merchantName });
+        trackedPrices.set(key, { price: tracked.price, merchant: tracked.merchantName });
         continue;
       }
-      if (previous.price === best.price) {
+      if (previous.price === tracked.price) {
         // Same price, possibly a different merchant: keep the newest name.
-        previous.merchant = best.merchantName;
+        previous.merchant = tracked.merchantName;
         continue;
       }
 
-      const change = best.price - previous.price;
+      const change = tracked.price - previous.price;
       const changePercent = previous.price > 0 ? (change / previous.price) * 100 : 0;
       const meetsThreshold =
         Math.abs(changePercent) + EPSILON >= minMovePercent &&
         Math.abs(change) + EPSILON >= minMoveAbsolute;
       if (!meetsThreshold) continue;
 
-      trackedPrices.set(key, { price: best.price, merchant: best.merchantName });
+      trackedPrices.set(key, { price: tracked.price, merchant: tracked.merchantName });
       movements.push({
         exchange: quote.id,
         fiat,
         side,
-        price: best.price,
+        price: tracked.price,
         previousPrice: previous.price,
         change,
         changePercent,
         direction: change > 0 ? "up" : "down",
-        merchant: best.merchantName,
-        merchantId: best.merchantId,
+        merchant: tracked.merchantName,
+        merchantId: tracked.merchantId,
       });
     }
   }
@@ -290,10 +299,13 @@ export async function notifyPriceMovements(
     force?: boolean;
     fetchFn?: typeof fetch;
     sides?: readonly P2PSide[];
+    /** Which ranked ad to watch; the routes pass the browser's cookie value. */
+    adPosition?: number;
   } = {},
 ): Promise<PriceMoveNotificationResult> {
   const config = options.config ?? getPriceMoveAlertConfig();
   const now = options.now ?? new Date();
+  const adPosition = options.adPosition ?? DEFAULT_AD_POSITION;
   const telegramConfigured = Boolean(config.botToken && config.chatId);
 
   if (!config.enabled) {
@@ -304,12 +316,13 @@ export async function notifyPriceMovements(
     sides: options.sides,
     minMovePercent: config.minMovePercent,
     minMoveAbsolute: config.minMoveAbsolute,
+    adPosition,
   });
 
   const cooldownMs = config.cooldownSeconds * 1000;
   const due = movements.filter((movement) => {
     if (options.force) return true;
-    const last = lastAlertedAt.get(priceKey(movement.exchange, movement.fiat, movement.side));
+    const last = lastAlertedAt.get(priceKey(movement.exchange, movement.fiat, movement.side, adPosition));
     return last === undefined || now.getTime() - last >= cooldownMs;
   });
 
@@ -327,7 +340,7 @@ export async function notifyPriceMovements(
     );
     if (sent) {
       for (const movement of due) {
-        lastAlertedAt.set(priceKey(movement.exchange, movement.fiat, movement.side), now.getTime());
+        lastAlertedAt.set(priceKey(movement.exchange, movement.fiat, movement.side, adPosition), now.getTime());
       }
     }
   }

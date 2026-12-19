@@ -66,7 +66,7 @@ function sample(overrides: Partial<HistorySample> & { t: number }): HistorySampl
   return { fiat: "USD", buy: {}, sell: {}, ...overrides };
 }
 
-test("extractHistorySample takes the cheapest buy and highest sell per exchange", () => {
+test("extractHistorySample records the selected ad — second by default, best on request", () => {
   const data = payload("USD", [
     exchangeQuote({
       id: "binance",
@@ -84,11 +84,22 @@ test("extractHistorySample takes the cheapest buy and highest sell per exchange"
   assert.ok(extracted);
   assert.equal(extracted.t, NOW);
   assert.equal(extracted.fiat, "USD");
-  assert.equal(extracted.buy.binance, 1.001);
+  // Default position 2: the second-cheapest buy and second-highest sell.
+  assert.equal(extracted.buy.binance, 1.004);
   // Only live sides with offers count: OKX buy is empty, its sell is an error row.
   assert.equal(extracted.buy.okx, undefined);
-  assert.equal(extracted.sell.binance, 1.02);
+  assert.equal(extracted.sell.binance, 1.012);
   assert.equal(extracted.sell.okx, undefined);
+
+  // Position 1 restores the cheapest buy / highest sell.
+  const best = extractHistorySample(data, NOW, 1);
+  assert.equal(best?.buy.binance, 1.001);
+  assert.equal(best?.sell.binance, 1.02);
+
+  // A position beyond the live list clamps to the closest available ad.
+  const far = extractHistorySample(data, NOW, 9);
+  assert.equal(far?.buy.binance, 1.009);
+  assert.equal(far?.sell.binance, 1.012);
 });
 
 test("extractHistorySample returns null when no side produced an offer", () => {
