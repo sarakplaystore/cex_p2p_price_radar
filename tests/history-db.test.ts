@@ -121,8 +121,8 @@ test("sqlite round-trips samples: test, append, gap, read, since, clear", () =>
     assert.equal(first.status, 200);
     assert.equal(first.json.written, 2);
 
-    // Inside the 20-second per-fiat gap of the last USD row: skipped, not duplicated.
-    const tooSoon = await callRoute({ op: "append", storage, samples: [sample(now - 45_000)] });
+    // Inside the 5-second per-fiat gap of the last USD row: skipped, not duplicated.
+    const tooSoon = await callRoute({ op: "append", storage, samples: [sample(now - 56_000)] });
     assert.equal(tooSoon.json.written, 0);
 
     const read = await callRoute({ op: "read", storage, since: null });

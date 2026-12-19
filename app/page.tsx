@@ -74,7 +74,8 @@ import {
   type MarketSnapshot,
 } from "@/lib/price-alerts";
 
-const REFRESH_MS = 30_000;
+/** Dashboard refresh cadence; also the rate new history samples arrive. */
+const REFRESH_MS = 7_000;
 
 /** Display names for the exchange an advertiser ID belongs to. */
 const EXCHANGE_NAMES: Partial<Record<ExchangeId, string>> = Object.fromEntries(
@@ -1644,7 +1645,7 @@ export default function HomePage() {
             <div className="payment-value"><BankMark /><strong>ABA Bank</strong><span className="fixed-chip">FIXED</span></div>
           </div>
           <div className="filter-spacer" />
-          <div className="refresh-info"><span className="refresh-clock"><RefreshIcon /></span><span>Auto refresh<br /><b>Every 30 seconds</b></span></div>
+          <div className="refresh-info"><span className="refresh-clock"><RefreshIcon /></span><span>Auto refresh<br /><b>Every 7 seconds</b></span></div>
         </section>
 
         <BankArbitragePanel alertSettings={alertSettings} serverTelegramConfigured={quotes?.alerts?.telegramConfigured ?? false} />
