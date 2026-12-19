@@ -156,6 +156,10 @@ export default function ChartPage() {
   const [priceOverride, setPriceOverride] = useState<{ key: HistorySeriesKey; fiat: FiatCurrency; raw: string } | null>(
     null,
   );
+  /** Toolbar popover visibility for the override control (a Log-style button). */
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  /** Text sitting in the override box — a draft until the user confirms it. */
+  const [overrideDraft, setOverrideDraft] = useState("");
   const [store, setStore] = useState<HistoryStore>(EMPTY_STORE);
   const [tick, setTick] = useState(() => Date.now());
   const [svgWidth, setSvgWidth] = useState(960);
@@ -513,12 +517,34 @@ export default function ChartPage() {
   const primaryStats = primary?.stats ?? null;
   const lastSample = fiatSamples.length ? fiatSamples[fiatSamples.length - 1] : null;
   const badgeValue = primary && primary.drawn.length ? primary.drawn[primary.drawn.length - 1] : null;
-  // What the override box shows: only an override that targets the current
-  // line and fiat is visible; anything else reads as an empty box.
-  const overrideShown =
-    priceOverride !== null && primary !== null && priceOverride.fiat === fiat && priceOverride.key === primary.def.key
-      ? priceOverride.raw
-      : "";
+  // Strict confirm rule: the draft in the box never reaches the chart by
+  // itself — only Apply/Enter promotes it to `priceOverride`, and a stale or
+  // unusable draft simply cannot be confirmed.
+  const draftRaw = overrideDraft.trim();
+  const draftValue = Number(draftRaw);
+  const canApplyOverride = primary !== null && draftRaw !== "" && Number.isFinite(draftValue) && draftValue > 0;
+  // The button lights up only while a confirmed override targets the current
+  // line and fiat (an override for another market reads as inactive).
+  const overrideActive = activeOverride !== null && primary !== null && activeOverride.key === primary.def.key;
+  const toggleOverride = () => {
+    if (!overrideOpen && primary !== null) {
+      // Seed the box: the confirmed value for this line+fiat, otherwise empty.
+      setOverrideDraft(
+        priceOverride !== null && priceOverride.fiat === fiat && priceOverride.key === primary.def.key
+          ? priceOverride.raw
+          : "",
+      );
+    }
+    setOverrideOpen(!overrideOpen);
+  };
+  const applyOverride = () => {
+    if (!canApplyOverride || primary === null) return;
+    setPriceOverride({ key: primary.def.key, fiat, raw: overrideDraft });
+  };
+  const clearOverride = () => {
+    setPriceOverride(null);
+    setOverrideDraft("");
+  };
   const changeColor =
     primaryStats === null || primaryStats.change === 0
       ? "#8fa3b5"
@@ -653,37 +679,58 @@ export default function ChartPage() {
             Log
           </button>
 
-          <div
-            className={`chart-price-override${activeOverride ? " on" : ""}`}
-            title={
-              primary
-                ? `Replaces the ${seriesLabel(primary.def, adPosition)} line's current price in this view — the recorded history is untouched.`
-                : "Select a line with data to override its current price."
-            }
-          >
-            <label htmlFor="chart-price-override">Override current price</label>
-            <input
-              id="chart-price-override"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              value={overrideShown}
+          <div className="chart-override-wrap">
+            <button
+              type="button"
+              className={`chart-override-btn${overrideActive ? " on" : ""}`}
+              aria-expanded={overrideOpen}
+              aria-controls="chart-price-override-pop"
               disabled={primary === null}
-              placeholder={primary ? "e.g. 1.0050" : "No line"}
-              onChange={(event) => {
-                const raw = event.target.value;
-                setPriceOverride(primary && raw !== "" ? { key: primary.def.key, fiat, raw } : null);
-              }}
-            />
-            {overrideShown !== "" ? (
-              <button
-                type="button"
-                className="chart-override-clear"
-                aria-label="Clear price override"
-                onClick={() => setPriceOverride(null)}
-              >
-                ×
-              </button>
+              title={
+                primary
+                  ? `Adjust the ${seriesLabel(primary.def, adPosition)} line's current price — applied only after you confirm (Apply/Enter). The recorded history is untouched.`
+                  : "Select a line with data first."
+              }
+              onClick={toggleOverride}
+            >
+              Override
+            </button>
+            {overrideOpen ? (
+              <div className="chart-override-pop" id="chart-price-override-pop" role="group" aria-label="Override current price">
+                <input
+                  id="chart-price-override"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                  aria-label="Override current price"
+                  value={overrideDraft}
+                  placeholder="e.g. 1.0050"
+                  onChange={(event) => setOverrideDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") applyOverride();
+                    if (event.key === "Escape") setOverrideOpen(false);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chart-override-apply"
+                  disabled={!canApplyOverride}
+                  onClick={applyOverride}
+                >
+                  Apply
+                </button>
+                {priceOverride !== null || overrideDraft !== "" ? (
+                  <button
+                    type="button"
+                    className="chart-override-clear"
+                    aria-label="Clear price override"
+                    onClick={clearOverride}
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </div>

@@ -553,12 +553,18 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .chart-storage-url select:focus { border-color: #7bcbb0; box-shadow: 0 0 0 3px rgba(16, 169, 129, .1); }
 
 /* ---- Manual current-price override (/chart toolbar) ---- */
-.chart-price-override { display: inline-flex; align-items: center; gap: 7px; padding-left: 2px; }
-.chart-price-override label { color: #75858b; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; transition: .16s; }
-.chart-price-override input { width: 104px; height: 30px; padding: 0 9px; border: 1px solid #e0e7e6; border-radius: 8px; background: #fff; color: #20333a; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; outline: none; transition: .16s; }
-.chart-price-override input:focus { border-color: #7bcbb0; box-shadow: 0 0 0 3px rgba(16, 169, 129, .1); }
-.chart-price-override input:disabled { background: #f4f7f7; color: #9aa7ab; cursor: not-allowed; }
-.chart-price-override.on label { color: #0b8867; }
-.chart-price-override.on input { border-color: #7bcbb0; background: #f4fdfa; }
+/* A Log-style toggle button opens a small confirm box; typing is only a
+   draft until Apply/Enter confirms it. */
+.chart-override-wrap { position: relative; }
+.chart-override-btn { border: 1px solid #e2e9e8; border-radius: 9px; background: #f6f8f8; color: #75858b; padding: 7px 13px; font-size: 10px; font-weight: 700; transition: .16s; }
+.chart-override-btn:hover:not(:disabled) { border-color: #c9d6d4; color: #4f6670; }
+.chart-override-btn.on { border-color: #7bcbb0; background: #f4fdfa; color: #0b8867; }
+.chart-override-btn:disabled { opacity: .5; cursor: not-allowed; }
+.chart-override-pop { position: absolute; top: calc(100% + 7px); right: 0; z-index: 40; display: flex; align-items: center; gap: 7px; padding: 9px 10px; background: #fff; border: 1px solid #e2e9e8; border-radius: 10px; box-shadow: 0 10px 26px rgba(22, 52, 58, .16); }
+.chart-override-pop input { width: 104px; height: 30px; padding: 0 9px; border: 1px solid #e0e7e6; border-radius: 8px; background: #fff; color: #20333a; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; outline: none; transition: .16s; }
+.chart-override-pop input:focus { border-color: #7bcbb0; box-shadow: 0 0 0 3px rgba(16, 169, 129, .1); }
+.chart-override-apply { height: 30px; padding: 0 12px; border: 1px solid #17333a; border-radius: 8px; background: #17333a; color: #fff; font-size: 10px; font-weight: 700; transition: .16s; }
+.chart-override-apply:hover:not(:disabled) { background: #0f2429; }
+.chart-override-apply:disabled { opacity: .4; cursor: not-allowed; }
 .chart-override-clear { width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: #9aa7ab; font-size: 14px; line-height: 1; transition: .15s; }
 .chart-override-clear:hover { background: #ffecea; color: #c45a4b; }
