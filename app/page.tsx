@@ -351,6 +351,69 @@ function OfferCard({
   );
 }
 
+/**
+ * The amber "N ads hidden by your blocklist" note. The merchants behind the
+ * count collapse behind a single toggle — names and unblock buttons appear
+ * only once it is clicked, so the chips cannot be hit by an accidental click.
+ */
+function BlocklistHiddenNote({
+  hiddenCount,
+  merchants,
+  revealed,
+  onToggleReveal,
+  onUnblock,
+}: {
+  hiddenCount: number;
+  merchants: readonly BlockedMerchant[];
+  revealed: boolean;
+  onToggleReveal: () => void;
+  onUnblock: (merchant: BlockedMerchant) => void;
+}) {
+  return (
+    <div
+      className="blocklist-hidden-note"
+      title="Blocked merchants are dropped before ranking on every exchange, so a hidden ad is replaced by the next eligible one."
+    >
+      <span className="blocklist-hidden-note-text">
+        <BlockIcon /> {hiddenCount} ad{hiddenCount === 1 ? "" : "s"} hidden by your blocklist
+      </span>
+      {merchants.length > 0 ? (
+        <>
+          <button
+            type="button"
+            className="blocklist-dropdown-toggle"
+            aria-expanded={revealed}
+            onClick={onToggleReveal}
+          >
+            {revealed ? "▴ Hide list" : `▾ ${merchants.length} blocked — show list`}
+          </button>
+          {revealed ? (
+            <span className="blocklist-hidden-merchants" aria-label="Merchants your blocklist is hiding">
+              {merchants.map((merchant, index) => {
+                const key = blockedMerchantKey(merchant);
+                const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
+                return (
+                  <span className="merchant-blocklist-chip" key={key || `hidden-${index}`}>
+                    {label}
+                    <button
+                      type="button"
+                      title="Unblock on all exchanges, both sides, USD and KHR"
+                      aria-label={`Unblock ${label} on all exchanges`}
+                      onClick={() => onUnblock(merchant)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </span>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function OfferSide({
   side,
   quote,
@@ -382,6 +445,11 @@ function OfferSide({
   const nextCount = Math.min(MERCHANTS_PER_SHOW_MORE, offers.length - visibleCount);
   const hiddenCount = quote?.hiddenByBlocklist ?? 0;
   const hiddenMerchants = quote?.hiddenMerchants ?? [];
+  const [hiddenRevealed, setHiddenRevealed] = useState(false);
+  // Nothing hidden anymore: start the next note collapsed again.
+  useEffect(() => {
+    if (hiddenCount === 0) setHiddenRevealed(false);
+  }, [hiddenCount]);
 
   return (
     <section className={`side-panel ${sideClass}`} aria-label={`${title} offers`}>
@@ -394,32 +462,13 @@ function OfferSide({
         <span className="merchant-count">{quote?.status === "live" ? `${visibleOffers.length}/${offers.length}` : "0"}</span>
       </div>
       {hiddenCount > 0 ? (
-        <div className="blocklist-hidden-note" title="Blocked merchants are dropped before ranking on every exchange, so a hidden ad is replaced by the next eligible one.">
-          <span className="blocklist-hidden-note-text">
-            <BlockIcon /> {hiddenCount} ad{hiddenCount === 1 ? "" : "s"} hidden by your blocklist
-          </span>
-          {hiddenMerchants.length > 0 ? (
-            <span className="blocklist-hidden-merchants" aria-label="Merchants your blocklist is hiding">
-              {hiddenMerchants.map((merchant, index) => {
-                const key = blockedMerchantKey(merchant);
-                const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
-                return (
-                  <span className="merchant-blocklist-chip" key={key || `hidden-${index}`}>
-                    {label}
-                    <button
-                      type="button"
-                      title="Unblock on all exchanges, both sides, USD and KHR"
-                      aria-label={`Unblock ${label} on all exchanges`}
-                      onClick={() => onUnblockMerchant(merchant)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                );
-              })}
-            </span>
-          ) : null}
-        </div>
+        <BlocklistHiddenNote
+          hiddenCount={hiddenCount}
+          merchants={hiddenMerchants}
+          revealed={hiddenRevealed}
+          onToggleReveal={() => setHiddenRevealed((value) => !value)}
+          onUnblock={onUnblockMerchant}
+        />
       ) : null}
 
       {loading && !quote ? (

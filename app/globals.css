@@ -549,3 +549,5 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .chart-settings-section p { margin: 0; color: #74848b; font-size: 11px; line-height: 1.62; }
 .chart-settings-section code { padding: 1px 4px; border-radius: 4px; background: #f0f5f4; color: #4f6a72; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
 .chart-settings-section small { color: #8d9a9f; font-size: 9px; line-height: 1.6; }
+.blocklist-hidden-note .blocklist-dropdown-toggle { padding: 3px 9px; font-size: 8px; }
+.blocklist-hidden-note .blocklist-hidden-merchants { flex-basis: 100%; margin-left: 0; }
