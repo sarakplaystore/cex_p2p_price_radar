@@ -270,8 +270,13 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .offer-block-button:hover { border-color: #f0cdc5; background: #fff1ee; color: #c4574a; }
 .offer-block-button.is-blocked { border-color: #f0cdc5; background: #ffeae5; color: #c4574a; }
 .block-icon { width: 11px; height: 11px; }
-.blocklist-hidden-note { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; padding: 4px 6px; border: 1px solid #f5e4c9; border-radius: 6px; background: #fff9f0; color: #96733d; font-size: 7px; font-weight: 700; }
+.blocklist-hidden-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; padding: 4px 6px; border: 1px solid #f5e4c9; border-radius: 6px; background: #fff9f0; color: #96733d; font-size: 7px; font-weight: 700; }
 .blocklist-hidden-note .block-icon { width: 9px; height: 9px; }
+.blocklist-hidden-note-text { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.blocklist-hidden-merchants { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.blocklist-hidden-note .merchant-blocklist-chip { padding: 3px 3px 3px 8px; font-size: 8px; background: #fff; border-color: #efdcbe; color: #6d5527; }
+.blocklist-hidden-note .merchant-blocklist-chip button { width: 15px; height: 15px; font-size: 13px; }
+.blocklist-hidden-note .merchant-blocklist-chip button:hover { background: #fdeee9; color: #c45a4b; }
 .best-pill, .rank-pill { flex: 0 0 auto; border-radius: 4px; padding: 3px 4px; font-size: 6px; font-weight: 800; letter-spacing: .05em; }
 .best-pill { color: #07815e; background: #e3f5ed; }
 .rank-pill { color: #9ba6a9; background: #f0f3f3; }

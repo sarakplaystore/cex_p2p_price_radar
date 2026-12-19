@@ -1,12 +1,15 @@
 import {
   DEFAULT_BLOCKED_MERCHANTS,
+  blockedMerchantKey,
   compileMerchantBlocklist,
+  findBlockingMerchant,
   hasAbaBankPayment,
   INITIAL_MERCHANT_LIMIT,
   isOfferBlocked,
   MAX_MERCHANTS_PER_SIDE,
   normalizeCompletionRate,
   selectTopMerchants,
+  type BlockedMerchant,
   type ExchangeId,
   type FiatCurrency,
   type MerchantBlocklistInput,
@@ -678,6 +681,9 @@ export async function loadSideQuote(
   let topOffers: P2POffer[] = [];
   let hiddenByBlocklist = 0;
   const countedHiddenAds = new Set<string>();
+  // The blocklist entries behind the hidden count, so the dashboard can name
+  // them next to the count and let the viewer unblock them right there.
+  const hiddenMerchants = new Map<string, BlockedMerchant>();
   // One compile for the whole paging loop: merchant names match loosely across
   // exchanges, and each exchange advertiser ID anchor is looked up, not scanned.
   const blocklist = compileMerchantBlocklist(blockedMerchants);
@@ -704,6 +710,11 @@ export async function loadSideQuote(
           countedHiddenAds.add(offer.id);
           hiddenByBlocklist += 1;
         }
+        const blocker = findBlockingMerchant(offer, blocklist.merchants);
+        if (blocker) {
+          const key = blockedMerchantKey(blocker);
+          if (key) hiddenMerchants.set(key, blocker);
+        }
       }
       topOffers = selectTopMerchants([...topOffers, ...offers], side, MAX_MERCHANTS_PER_SIDE);
       if (topOffers.length >= INITIAL_MERCHANT_LIMIT) break;
@@ -719,12 +730,14 @@ export async function loadSideQuote(
       return { status: "error", offers: [], message: "The exchange P2P feed is temporarily unavailable." };
     }
   }
+  const namedHiddenMerchants = hiddenMerchants.size > 0 ? [...hiddenMerchants.values()] : undefined;
   return topOffers.length
-    ? { status: "live", offers: topOffers, hiddenByBlocklist }
+    ? { status: "live", offers: topOffers, hiddenByBlocklist, hiddenMerchants: namedHiddenMerchants }
     : {
         status: "empty",
         offers: [],
         hiddenByBlocklist,
+        hiddenMerchants: namedHiddenMerchants,
         // A side that only looks empty because of the blocklist should say so,
         // rather than implying the exchange has no ABA ads at all.
         message:

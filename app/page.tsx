@@ -12,6 +12,7 @@ import {
   EXCHANGES,
   findBlockedMerchant,
   findBlockingMerchant,
+  hideBlockedOffers,
   INITIAL_MERCHANT_LIMIT,
   isBlockableMerchantName,
   isOfferBlocked,
@@ -180,27 +181,6 @@ function readBrowserBlocklistSettings(): MerchantBlocklistSettings {
     return fromStorage;
   }
   return fromCookie ?? fromStorage ?? defaultBlocklistSettings();
-}
-
-/**
- * Second pass in the browser, so changing the blocklist hides or reveals a
- * merchant at once instead of waiting for the next refresh. The server applies
- * the same list before ranking and reports how many ads it dropped.
- */
-function hideBlockedOffers(quote: SideQuote, blocklist: MerchantBlocklist): SideQuote {
-  if (quote.status !== "live" || merchantBlocklistIsEmpty(blocklist)) return quote;
-  const offers = quote.offers.filter((offer) => !isOfferBlocked(offer, blocklist));
-  if (offers.length === quote.offers.length) return quote;
-
-  const hiddenByBlocklist = (quote.hiddenByBlocklist ?? 0) + quote.offers.length - offers.length;
-  return offers.length > 0
-    ? { ...quote, offers, hiddenByBlocklist }
-    : {
-        status: "empty",
-        offers: [],
-        hiddenByBlocklist,
-        message: `${hiddenByBlocklist} ABA ad${hiddenByBlocklist === 1 ? "" : "s"} ${hiddenByBlocklist === 1 ? "is" : "are"} hidden by your merchant blocklist.`,
-      };
 }
 
 function formatPrice(value: number, fiat: FiatCurrency): string {
@@ -379,6 +359,7 @@ function OfferSide({
   blocklist,
   blocklistFull,
   onToggleBlock,
+  onUnblockMerchant,
   onRetry,
 }: {
   side: P2PSide;
@@ -388,6 +369,7 @@ function OfferSide({
   blocklist: MerchantBlocklist;
   blocklistFull: boolean;
   onToggleBlock: (offer: P2POffer) => void;
+  onUnblockMerchant: (merchant: BlockedMerchant) => void;
   onRetry: () => void;
 }) {
   const [visibleCount, setVisibleCount] = useState(INITIAL_MERCHANT_LIMIT);
@@ -399,6 +381,7 @@ function OfferSide({
   const hasMore = visibleCount < offers.length;
   const nextCount = Math.min(MERCHANTS_PER_SHOW_MORE, offers.length - visibleCount);
   const hiddenCount = quote?.hiddenByBlocklist ?? 0;
+  const hiddenMerchants = quote?.hiddenMerchants ?? [];
 
   return (
     <section className={`side-panel ${sideClass}`} aria-label={`${title} offers`}>
@@ -411,9 +394,32 @@ function OfferSide({
         <span className="merchant-count">{quote?.status === "live" ? `${visibleOffers.length}/${offers.length}` : "0"}</span>
       </div>
       {hiddenCount > 0 ? (
-        <p className="blocklist-hidden-note" title="Blocked merchants are dropped before ranking on every exchange, so a hidden ad is replaced by the next eligible one.">
-          <BlockIcon /> {hiddenCount} ad{hiddenCount === 1 ? "" : "s"} hidden by your blocklist
-        </p>
+        <div className="blocklist-hidden-note" title="Blocked merchants are dropped before ranking on every exchange, so a hidden ad is replaced by the next eligible one.">
+          <span className="blocklist-hidden-note-text">
+            <BlockIcon /> {hiddenCount} ad{hiddenCount === 1 ? "" : "s"} hidden by your blocklist
+          </span>
+          {hiddenMerchants.length > 0 ? (
+            <span className="blocklist-hidden-merchants" aria-label="Merchants your blocklist is hiding">
+              {hiddenMerchants.map((merchant, index) => {
+                const key = blockedMerchantKey(merchant);
+                const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
+                return (
+                  <span className="merchant-blocklist-chip" key={key || `hidden-${index}`}>
+                    {label}
+                    <button
+                      type="button"
+                      title="Unblock on all exchanges, both sides, USD and KHR"
+                      aria-label={`Unblock ${label} on all exchanges`}
+                      onClick={() => onUnblockMerchant(merchant)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </span>
+          ) : null}
+        </div>
       ) : null}
 
       {loading && !quote ? (
@@ -846,6 +852,7 @@ function ExchangeCard({
   blocklist,
   blocklistFull,
   onToggleBlock,
+  onUnblockMerchant,
   onRetry,
 }: {
   exchange: (typeof EXCHANGES)[number];
@@ -855,6 +862,7 @@ function ExchangeCard({
   blocklist: MerchantBlocklist;
   blocklistFull: boolean;
   onToggleBlock: (offer: P2POffer) => void;
+  onUnblockMerchant: (merchant: BlockedMerchant) => void;
   onRetry: () => void;
 }) {
   const isLive = quote?.buy.status === "live" || quote?.sell.status === "live";
@@ -903,6 +911,7 @@ function ExchangeCard({
           blocklist={blocklist}
           blocklistFull={blocklistFull}
           onToggleBlock={onToggleBlock}
+          onUnblockMerchant={onUnblockMerchant}
           onRetry={onRetry}
         />
         <OfferSide
@@ -914,6 +923,7 @@ function ExchangeCard({
           blocklist={blocklist}
           blocklistFull={blocklistFull}
           onToggleBlock={onToggleBlock}
+          onUnblockMerchant={onUnblockMerchant}
           onRetry={onRetry}
         />
       </div>
@@ -1184,6 +1194,15 @@ export default function HomePage() {
     });
   }, []);
 
+  /** Unblock from the "hidden by your blocklist" note: drop exactly that entry. */
+  const unblockMerchant = useCallback((merchant: BlockedMerchant) => {
+    setBlocklistSettings((current) =>
+      current
+        ? { ...current, merchants: removeBlockedMerchant(current.merchants, blockedMerchantKey(merchant)) }
+        : current,
+    );
+  }, []);
+
   const changeAlertDraft = useCallback((next: AlertDraft) => {
     alertDraftTouched.current = true;
     setAlertDraft(next);
@@ -1451,6 +1470,7 @@ export default function HomePage() {
                 blocklist={activeBlocklist}
                 blocklistFull={blocklistFull}
                 onToggleBlock={toggleBlockedMerchant}
+                onUnblockMerchant={unblockMerchant}
                 onRetry={retryAllMarkets}
               />
             ))}
