@@ -515,12 +515,6 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .chart-storage-button { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px; border: 1px solid #e2e9e8; border-radius: 8px; background: #f6f8f8; color: #75858b; font-size: 10px; font-weight: 700; transition: .16s; }
 .chart-storage-button:hover { border-color: #c9d6d4; color: #4f6670; }
 .chart-storage-button.on { border-color: #bde6d7; background: #f0faf6; color: #0b8867; }
-.chart-storage-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px 28px; margin-top: 14px; padding: 18px 20px; border: 1px solid #e6ecec; border-radius: 13px; background: rgba(255,255,255,.96); box-shadow: 0 8px 22px rgba(16, 45, 54, .04); }
-.chart-storage-copy h2 { margin: 0; color: #172a33; font-family: var(--display-font); font-size: 16px; letter-spacing: -.03em; }
-.chart-storage-copy h2 span { color: #0c9c78; }
-.chart-storage-copy p { margin: 8px 0 0; color: #74848b; font-size: 11px; line-height: 1.65; }
-.chart-storage-copy code { padding: 1px 4px; border-radius: 4px; background: #f0f5f4; color: #4f6a72; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
-.chart-storage-controls { display: grid; gap: 10px; align-content: start; }
 .chart-storage-driver { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 9px; background: #f1f5f5; justify-self: start; }
 .chart-storage-driver button { border: 0; background: transparent; border-radius: 7px; padding: 7px 13px; color: #87959b; font-size: 10.5px; font-weight: 700; transition: .16s; }
 .chart-storage-driver button:hover { color: #2f4b53; }
@@ -534,8 +528,6 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .chart-storage-status.is-saving { color: #8d9aa2; }
 .chart-storage-status.is-ok { color: #0b8867; }
 .chart-storage-status.is-error { color: #b4553f; }
-.chart-storage-controls small { color: #8d9a9f; font-size: 9px; line-height: 1.6; }
-@media (max-width: 900px) { .chart-storage-panel { grid-template-columns: 1fr; } }
 
 /* ---- Blocklist dropdown (long lists collapse until opened) ---- */
 .blocklist-dropdown-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border: 1px dashed #cddad7; border-radius: 999px; background: #f7faf9; color: #5f7178; font-size: 10px; font-weight: 700; transition: .16s; }
@@ -543,3 +535,17 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .merchant-blocklist-list.is-scrollable { max-height: 174px; overflow-y: auto; align-content: flex-start; padding-right: 3px; }
 .merchant-blocklist-list.is-scrollable::-webkit-scrollbar { width: 6px; }
 .merchant-blocklist-list.is-scrollable::-webkit-scrollbar-thumb { background: #d5e0de; border-radius: 3px; }
+
+/* ---- Settings dialog (/chart) ---- */
+.chart-settings-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(7, 24, 33, .52); backdrop-filter: blur(3px); }
+.chart-settings-dialog { width: min(560px, 100%); max-height: min(86vh, 760px); overflow-y: auto; padding: 20px 22px 22px; border-radius: 16px; background: #fff; box-shadow: 0 30px 70px rgba(4, 16, 24, .35); outline: none; }
+.chart-settings-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.chart-settings-head h2 { margin: 0; color: #14252e; font-family: var(--display-font); font-size: 19px; letter-spacing: -.03em; }
+.chart-settings-close { flex: 0 0 auto; width: 30px; height: 30px; border: 0; border-radius: 8px; background: #f1f5f5; color: #75858b; font-size: 17px; line-height: 1; transition: .15s; }
+.chart-settings-close:hover { background: #ffecea; color: #c45a4b; }
+.chart-settings-section { display: grid; gap: 9px; margin-top: 15px; padding-top: 15px; border-top: 1px solid #edf1f1; }
+.chart-settings-section h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: #172a33; font-family: var(--display-font); font-size: 13.5px; letter-spacing: -.01em; }
+.chart-settings-source { padding: 2px 7px; border-radius: 5px; background: #eef5f3; color: #0b8867; font-family: var(--body-font); font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.chart-settings-section p { margin: 0; color: #74848b; font-size: 11px; line-height: 1.62; }
+.chart-settings-section code { padding: 1px 4px; border-radius: 4px; background: #f0f5f4; color: #4f6a72; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
+.chart-settings-section small { color: #8d9a9f; font-size: 9px; line-height: 1.6; }
