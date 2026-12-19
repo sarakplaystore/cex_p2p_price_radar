@@ -1,0 +1,659 @@
+"use client";
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import type { FiatCurrency } from "@/lib/p2p";
+import {
+  HISTORY_RANGES,
+  HISTORY_STORAGE_KEY,
+  HISTORY_VERSION,
+  buildHistoryExport,
+  clearStoredHistory,
+  computeStats,
+  downsample,
+  filterRange,
+  formatAxisPrice,
+  formatHistoryPrice,
+  loadHistory,
+  rangeStart,
+  seriesPoints,
+  type HistoryPoint,
+  type HistoryRange,
+  type HistorySeriesKey,
+  type HistorySide,
+  type HistoryStore,
+} from "@/lib/history";
+
+/** Chart palette: the market-best line in CoinMarketCap green, exchanges in their own colours. */
+const SERIES_DEFS: readonly { key: HistorySeriesKey; label: string; color: string }[] = [
+  { key: "best", label: "Market best", color: "#1fd18a" },
+  { key: "binance", label: "Binance", color: "#f0b90b" },
+  { key: "okx", label: "OKX", color: "#b9c6dd" },
+  { key: "bybit", label: "Bybit", color: "#ff8b2b" },
+  { key: "bitget", label: "Bitget", color: "#19c6b3" },
+];
+
+const SIDES: readonly { key: HistorySide; label: string; hint: string }[] = [
+  { key: "buy", label: "Buy", hint: "cheapest ad to buy USDT" },
+  { key: "sell", label: "Sell", hint: "highest ad selling USDT" },
+];
+
+const EMPTY_STORE: HistoryStore = { version: HISTORY_VERSION, samples: [] };
+const MAX_DRAWN_POINTS = 700;
+
+type SeriesData = {
+  def: (typeof SERIES_DEFS)[number];
+  points: HistoryPoint[];
+  drawn: HistoryPoint[];
+  stats: ReturnType<typeof computeStats>;
+};
+
+function formatTickTime(time: number, spanMs: number): string {
+  const date = new Date(time);
+  if (spanMs <= 36 * 60 * 60 * 1000) {
+    return date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  if (spanMs <= 90 * 24 * 60 * 60 * 1000) {
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+  return date.toLocaleDateString("en-US", { month: "short", year: "numeric" });
+}
+
+function formatFullTime(time: number): string {
+  return new Date(time).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function nearestPoint(points: readonly HistoryPoint[], time: number): HistoryPoint | null {
+  if (points.length === 0) return null;
+  let best = points[0];
+  let bestDistance = Math.abs(best.t - time);
+  for (let index = 1; index < points.length; index += 1) {
+    const distance = Math.abs(points[index].t - time);
+    if (distance < bestDistance) {
+      best = points[index];
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function linePath(points: readonly HistoryPoint[], xOf: (t: number) => number, yOf: (v: number) => number): string {
+  return points
+    .map((point, index) => `${index === 0 ? "M" : "L"}${xOf(point.t).toFixed(1)} ${yOf(point.v).toFixed(1)}`)
+    .join(" ");
+}
+
+export default function ChartPage() {
+  const [fiat, setFiat] = useState<FiatCurrency>("USD");
+  const [side, setSide] = useState<HistorySide>("buy");
+  const [range, setRange] = useState<HistoryRange>("All");
+  const [logScale, setLogScale] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["best"]);
+  const [store, setStore] = useState<HistoryStore>(EMPTY_STORE);
+  const [tick, setTick] = useState(() => Date.now());
+  const [svgWidth, setSvgWidth] = useState(960);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [actionNote, setActionNote] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // Reload the recorded history periodically and when another tab writes it,
+  // so the chart keeps up while the dashboard refreshes in the background.
+  useEffect(() => {
+    const refresh = () => setStore(loadHistory());
+    refresh();
+    const interval = window.setInterval(() => {
+      refresh();
+      setTick(Date.now());
+    }, 15_000);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === HISTORY_STORAGE_KEY) refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = panelRef.current;
+    if (!node) return;
+    const update = () => setSvgWidth(Math.max(320, node.clientWidth));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const now = tick;
+  const fiatSamples = useMemo(() => store.samples.filter((sample) => sample.fiat === fiat), [store, fiat]);
+  const rangeSamples = useMemo(
+    () => filterRange(fiatSamples, rangeStart(range, now)),
+    [fiatSamples, range, now],
+  );
+
+  const activeDefs = useMemo(
+    () => SERIES_DEFS.filter((def) => selectedKeys.includes(def.key)),
+    [selectedKeys],
+  );
+  const seriesData = useMemo<SeriesData[]>(
+    () =>
+      activeDefs.map((def) => {
+        const points = seriesPoints(rangeSamples, side, def.key);
+        return { def, points, drawn: downsample(points, MAX_DRAWN_POINTS), stats: computeStats(points) };
+      }),
+    [activeDefs, rangeSamples, side],
+  );
+
+  const primary = seriesData.find((entry) => entry.drawn.length > 0) ?? null;
+
+  // ---- Geometry -----------------------------------------------------------
+  const height = svgWidth < 720 ? 320 : 430;
+  const margin = { top: 20, right: svgWidth < 720 ? 54 : 74, bottom: 30, left: 18 };
+  const plotWidth = Math.max(60, svgWidth - margin.left - margin.right);
+  const plotHeight = Math.max(60, height - margin.top - margin.bottom);
+
+  const xDomain = useMemo(() => {
+    const start = rangeStart(range, now);
+    const times = rangeSamples.map((sample) => sample.t);
+    if (start !== null) {
+      const dataEnd = times.length ? Math.max(...times) : now;
+      return { start, end: Math.max(now, dataEnd) };
+    }
+    if (times.length === 0) return { start: now - 24 * 60 * 60 * 1000, end: now };
+    const dataStart = Math.min(...times);
+    const dataEnd = Math.max(...times);
+    const pad = Math.max((dataEnd - dataStart) * 0.02, 60_000);
+    return { start: dataStart - pad, end: dataEnd + pad };
+  }, [rangeSamples, range, now]);
+
+  const yDomain = useMemo(() => {
+    let low = Infinity;
+    let high = -Infinity;
+    for (const entry of seriesData) {
+      for (const point of entry.drawn) {
+        if (point.v < low) low = point.v;
+        if (point.v > high) high = point.v;
+      }
+    }
+    if (!Number.isFinite(low)) return { low: 0, high: 1 };
+    if (low === high) {
+      const pad = Math.max(Math.abs(low) * 0.005, 1e-6);
+      return { low: low - pad, high: high + pad };
+    }
+    const pad = (high - low) * 0.08;
+    return { low: Math.max(0, low - pad), high: high + pad };
+  }, [seriesData]);
+
+  const xOf = useCallback(
+    (time: number) => margin.left + ((time - xDomain.start) / Math.max(1, xDomain.end - xDomain.start)) * plotWidth,
+    [margin.left, xDomain, plotWidth],
+  );
+  const useLog = logScale && yDomain.low > 0;
+  const yOf = useCallback(
+    (value: number) => {
+      const ratio = useLog
+        ? (Math.log10(value) - Math.log10(yDomain.low)) / Math.max(1e-9, Math.log10(yDomain.high) - Math.log10(yDomain.low))
+        : (value - yDomain.low) / Math.max(1e-9, yDomain.high - yDomain.low);
+      return margin.top + plotHeight * (1 - Math.min(1, Math.max(0, ratio)));
+    },
+    [useLog, yDomain, margin.top, plotHeight],
+  );
+
+  const yTicks = useMemo(() => {
+    const count = 5;
+    const ticks: number[] = [];
+    if (useLog) {
+      const logLow = Math.log10(Math.max(yDomain.low, 1e-9));
+      const logHigh = Math.log10(yDomain.high);
+      for (let index = 0; index < count; index += 1) {
+        ticks.push(10 ** (logLow + ((logHigh - logLow) * index) / (count - 1)));
+      }
+    } else {
+      for (let index = 0; index < count; index += 1) {
+        ticks.push(yDomain.low + ((yDomain.high - yDomain.low) * index) / (count - 1));
+      }
+    }
+    return ticks;
+  }, [useLog, yDomain]);
+
+  const xTicks = useMemo(() => {
+    const count = svgWidth < 720 ? 4 : 6;
+    const span = Math.max(1, xDomain.end - xDomain.start);
+    return Array.from({ length: count }, (_, index) => xDomain.start + (span * index) / (count - 1));
+  }, [xDomain, svgWidth]);
+
+  // ---- Hover --------------------------------------------------------------
+  const hover = useMemo(() => {
+    if (hoverTime === null || !primary) return null;
+    const anchor = nearestPoint(primary.drawn, hoverTime);
+    if (!anchor) return null;
+    const rows = seriesData
+      .map((entry) => ({ entry, point: nearestPoint(entry.drawn, anchor.t) }))
+      .filter((row): row is { entry: SeriesData; point: HistoryPoint } => row.point !== null);
+    return { anchor, rows };
+  }, [hoverTime, primary, seriesData]);
+
+  const onPointerMove = useCallback(
+    (event: ReactPointerEvent<SVGRectElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (event.clientX - rect.left) / rect.width;
+      setHoverTime(xDomain.start + ratio * (xDomain.end - xDomain.start));
+    },
+    [xDomain],
+  );
+
+  // ---- Actions ------------------------------------------------------------
+  const toggleSeries = useCallback((key: HistorySeriesKey) => {
+    setSelectedKeys((current) => {
+      if (current.includes(key)) {
+        return current.length > 1 ? current.filter((entry) => entry !== key) : current;
+      }
+      return [...current, key];
+    });
+  }, []);
+
+  const exportHistory = useCallback(() => {
+    const payload = buildHistoryExport({
+      fiat,
+      range,
+      recordedSamples: fiatSamples.length,
+      series: seriesData.map((entry) => ({
+        key: entry.def.key,
+        side,
+        label: entry.def.label,
+        stats: entry.stats,
+        points: entry.points,
+      })),
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `p2p-history-${fiat}-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setActionNote(`Exported ${fiatSamples.length} ${fiat} samples for later analysis.`);
+  }, [fiat, range, fiatSamples, seriesData, side]);
+
+  const clearHistory = useCallback(() => {
+    if (!window.confirm("Clear the recorded price history for both fiat markets?")) return;
+    clearStoredHistory();
+    setStore({ version: HISTORY_VERSION, samples: [] });
+    setActionNote("History cleared.");
+  }, []);
+
+  // ---- Derived display values --------------------------------------------
+  const primaryStats = primary?.stats ?? null;
+  const lastSample = fiatSamples.length ? fiatSamples[fiatSamples.length - 1] : null;
+  const badgeValue = primary && primary.drawn.length ? primary.drawn[primary.drawn.length - 1] : null;
+  const changeColor =
+    primaryStats === null || primaryStats.change === 0
+      ? "#8fa3b5"
+      : primaryStats.change > 0
+        ? "#1fd18a"
+        : "#ff6b6b";
+  const emptyMessage = fiatSamples.length === 0
+    ? null
+    : rangeSamples.length === 0
+      ? "No samples in this range — try a wider range."
+      : primary === null
+        ? "No data for the selected series in this range."
+        : null;
+
+  return (
+    <main id="top" className="app-shell">
+      <div className="ambient ambient-one" />
+      <div className="page-container">
+        <header className="topbar">
+          <a className="brand" href="/" aria-label="P2P Price Radar home">
+            <span className="brand-symbol"><span /></span>
+            <span className="brand-copy"><strong>P2P<span>RADAR</span></strong><small>CAMBODIA MARKET DESK</small></span>
+          </a>
+          <nav className="chart-nav" aria-label="Sections">
+            <a href="/">Dashboard</a>
+            <a href="/chart" className="active" aria-current="page">Chart</a>
+          </nav>
+          <div className="topbar-right">
+            <div className="fiat-switch topbar-fiat-switch" role="group" aria-label="Switch fiat market">
+              {(["USD", "KHR"] as const).map((currency) => (
+                <button
+                  key={currency}
+                  type="button"
+                  className={fiat === currency ? "selected" : ""}
+                  aria-pressed={fiat === currency}
+                  onClick={() => setFiat(currency)}
+                >
+                  {currency}
+                </button>
+              ))}
+            </div>
+          </div>
+        </header>
+
+        <section className="chart-page-head">
+          <div>
+            <span className="section-kicker">PRICE HISTORY · ABA BANK MARKET</span>
+            <h1>
+              USDT/{fiat} P2P price <span>chart</span>
+            </h1>
+            <p>
+              Best ABA Bank ad per exchange, recorded from the dashboard every 30 seconds and saved in this
+              browser for later analysis. {SIDES.find((entry) => entry.key === side)?.hint}.
+            </p>
+          </div>
+          <div className="chart-actions">
+            <button type="button" className="chart-export-button" onClick={exportHistory} disabled={fiatSamples.length === 0}>
+              Export JSON
+            </button>
+            <button type="button" className="chart-clear-button" onClick={clearHistory} disabled={fiatSamples.length === 0}>
+              Clear history
+            </button>
+          </div>
+        </section>
+
+        <div className="chart-toolbar">
+          <div className="chart-segment" role="group" aria-label="Choose side">
+            {SIDES.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                className={side === entry.key ? "selected" : ""}
+                aria-pressed={side === entry.key}
+                onClick={() => setSide(entry.key)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="chart-series-chips" role="group" aria-label="Choose lines">
+            {SERIES_DEFS.map((def) => {
+              const active = selectedKeys.includes(def.key);
+              return (
+                <button
+                  key={def.key}
+                  type="button"
+                  className={`chart-chip${active ? " on" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => toggleSeries(def.key)}
+                >
+                  <span className="chart-chip-dot" style={{ background: def.color }} />
+                  {def.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="chart-range" role="group" aria-label="Time range">
+            {HISTORY_RANGES.map((entry) => (
+              <button
+                key={entry}
+                type="button"
+                className={range === entry ? "selected" : ""}
+                aria-pressed={range === entry}
+                onClick={() => setRange(entry)}
+              >
+                {entry}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`chart-log-toggle${logScale ? " on" : ""}`}
+            aria-pressed={logScale}
+            onClick={() => setLogScale((value) => !value)}
+          >
+            Log
+          </button>
+        </div>
+
+        <div className="chart-panel" ref={panelRef}>
+          {primary === null ? (
+            <div className="chart-empty">
+              <strong>
+                {fiatSamples.length === 0
+                  ? `No ${fiat} history recorded yet.`
+                  : "Nothing to plot for this selection."}
+              </strong>
+              <span>
+                {fiatSamples.length === 0
+                  ? "Open the Dashboard and leave it running — it saves a sample on every 30-second refresh."
+                  : emptyMessage ?? "Pick another range or series."}
+              </span>
+            </div>
+          ) : (
+            <>
+              <svg
+                className="chart-svg"
+                width={svgWidth}
+                height={height}
+                viewBox={`0 0 ${svgWidth} ${height}`}
+                role="img"
+                aria-label={`USDT ${fiat} P2P ${side} price history`}
+              >
+                <defs>
+                  <linearGradient id="chart-area-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={primary.def.color} stopOpacity="0.32" />
+                    <stop offset="100%" stopColor={primary.def.color} stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+
+                {/* Horizontal grid + right-hand price axis (CoinMarketCap layout). */}
+                {yTicks.map((value, index) => (
+                  <g key={`y-${index}`}>
+                    <line
+                      x1={margin.left}
+                      x2={margin.left + plotWidth}
+                      y1={yOf(value)}
+                      y2={yOf(value)}
+                      stroke="rgba(255,255,255,0.07)"
+                    />
+                    <text
+                      x={margin.left + plotWidth + 8}
+                      y={yOf(value) + 3.5}
+                      fill="#7d8fa0"
+                      fontSize="10"
+                      fontFamily="inherit"
+                    >
+                      {formatAxisPrice(value, fiat)}
+                    </text>
+                  </g>
+                ))}
+
+                {/* Time axis. */}
+                {xTicks.map((time, index) => (
+                  <text
+                    key={`x-${index}`}
+                    x={xOf(time)}
+                    y={height - 10}
+                    fill="#66788a"
+                    fontSize="9.5"
+                    textAnchor={index === 0 ? "start" : index === xTicks.length - 1 ? "end" : "middle"}
+                  >
+                    {formatTickTime(time, xDomain.end - xDomain.start)}
+                  </text>
+                ))}
+
+                {/* Area + line for the primary series, thinner lines for the rest. */}
+                <path
+                  d={linePath(primary.drawn, xOf, yOf) +
+                    ` L${xOf(primary.drawn[primary.drawn.length - 1].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)}` +
+                    ` L${xOf(primary.drawn[0].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)} Z`}
+                  fill="url(#chart-area-fill)"
+                />
+                {seriesData.map((entry) => (
+                  <path
+                    key={entry.def.key}
+                    d={linePath(entry.drawn, xOf, yOf)}
+                    fill="none"
+                    stroke={entry.def.color}
+                    strokeWidth={entry.def.key === primary.def.key ? 2.2 : 1.5}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    opacity={entry.def.key === primary.def.key ? 1 : 0.9}
+                  />
+                ))}
+
+                {/* Current price: dotted guide and a pill on the axis. */}
+                {badgeValue ? (
+                  <g>
+                    <line
+                      x1={margin.left}
+                      x2={margin.left + plotWidth}
+                      y1={yOf(badgeValue.v)}
+                      y2={yOf(badgeValue.v)}
+                      stroke={primary.def.color}
+                      strokeOpacity="0.45"
+                      strokeDasharray="3 4"
+                    />
+                    <rect
+                      x={margin.left + plotWidth + 3}
+                      y={yOf(badgeValue.v) - 9}
+                      width={margin.right - 8}
+                      height={18}
+                      rx="4"
+                      fill={primary.def.color}
+                    />
+                    <text
+                      x={margin.left + plotWidth + 3 + (margin.right - 8) / 2}
+                      y={yOf(badgeValue.v) + 4}
+                      fill="#06131b"
+                      fontSize="10.5"
+                      fontWeight="700"
+                      textAnchor="middle"
+                    >
+                      {formatAxisPrice(badgeValue.v, fiat)}
+                    </text>
+                  </g>
+                ) : null}
+
+                {/* Crosshair capture area. */}
+                <rect
+                  x={margin.left}
+                  y={margin.top}
+                  width={plotWidth}
+                  height={plotHeight}
+                  fill="transparent"
+                  onPointerMove={onPointerMove}
+                  onPointerLeave={() => setHoverTime(null)}
+                />
+
+                {hover ? (
+                  <g pointerEvents="none">
+                    <line
+                      x1={xOf(hover.anchor.t)}
+                      x2={xOf(hover.anchor.t)}
+                      y1={margin.top}
+                      y2={margin.top + plotHeight}
+                      stroke="rgba(255,255,255,0.28)"
+                      strokeDasharray="3 3"
+                    />
+                    {hover.rows.map((row) => (
+                      <circle
+                        key={row.entry.def.key}
+                        cx={xOf(row.point.t)}
+                        cy={yOf(row.point.v)}
+                        r="4"
+                        fill={row.entry.def.color}
+                        stroke="#0e1420"
+                        strokeWidth="2"
+                      />
+                    ))}
+                  </g>
+                ) : null}
+              </svg>
+
+              {hover ? (
+                <div
+                  className="chart-tooltip"
+                  style={{
+                    left: Math.min(Math.max(xOf(hover.anchor.t) + 14, 8), Math.max(8, svgWidth - 178)),
+                    top: margin.top + 6,
+                  }}
+                >
+                  <div className="chart-tooltip-time">{formatFullTime(hover.anchor.t)}</div>
+                  {hover.rows.map((row) => (
+                    <div className="chart-tooltip-row" key={row.entry.def.key}>
+                      <span className="chart-tooltip-label">
+                        <span className="chart-chip-dot" style={{ background: row.entry.def.color }} />
+                        {row.entry.def.label}
+                      </span>
+                      <b>{formatHistoryPrice(row.point.v, fiat)}</b>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        <div className="chart-stats summary-grid" aria-label="Range analysis">
+          <div className="summary-card">
+            <span className="summary-label">Current</span>
+            <strong className="summary-value">
+              {primaryStats ? formatHistoryPrice(primaryStats.last, fiat) : "—"}
+            </strong>
+          </div>
+          <div className="summary-card">
+            <span className="summary-label">Change in range</span>
+            <strong className="summary-value" style={{ color: changeColor }}>
+              {primaryStats
+                ? `${primaryStats.change >= 0 ? "+" : ""}${formatHistoryPrice(primaryStats.change, fiat)}${
+                    primaryStats.changePercent !== null
+                      ? ` (${primaryStats.changePercent >= 0 ? "+" : ""}${primaryStats.changePercent.toFixed(3)}%)`
+                      : ""
+                  }`
+                : "—"}
+            </strong>
+          </div>
+          <div className="summary-card">
+            <span className="summary-label">Range high</span>
+            <strong className="summary-value">{primaryStats ? formatHistoryPrice(primaryStats.high, fiat) : "—"}</strong>
+          </div>
+          <div className="summary-card">
+            <span className="summary-label">Range low</span>
+            <strong className="summary-value">{primaryStats ? formatHistoryPrice(primaryStats.low, fiat) : "—"}</strong>
+          </div>
+          <div className="summary-card">
+            <span className="summary-label">Average</span>
+            <strong className="summary-value">{primaryStats ? formatHistoryPrice(primaryStats.avg, fiat) : "—"}</strong>
+          </div>
+          <div className="summary-card">
+            <span className="summary-label">Samples in range</span>
+            <strong className="summary-value">{primaryStats ? primaryStats.count.toLocaleString("en-US") : "—"}</strong>
+          </div>
+        </div>
+
+        <p className="chart-footnote" role="status">
+          {actionNote
+            ? actionNote
+            : primaryStats
+              ? `σ ${formatHistoryPrice(primaryStats.stdDev, fiat)} · range ${formatFullTime(primaryStats.startTime)} → ${formatFullTime(primaryStats.endTime)} · history ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples, last ${lastSample ? formatFullTime(lastSample.t) : "—"}.`
+              : `History is saved in this browser only. ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples recorded.`}
+          {actionNote ? " Press Export JSON again to re-download." : ""}
+        </p>
+
+        <footer className="page-footer">
+          <span className="footer-brand">
+            <span className="brand-symbol small"><span /></span>
+            P2P RADAR
+          </span>
+          <p>
+            Indicative ABA Bank P2P prices recorded from Binance, OKX, Bybit, and Bitget. Averages and standard
+            deviation are computed over the selected range; older samples are merged into 5- and 30-minute buckets.
+            Confirm prices on the exchange before trading.
+          </p>
+          <span className="footer-time" suppressHydrationWarning>{new Date(now).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>
+        </footer>
+      </div>
+    </main>
+  );
+}

@@ -54,6 +54,7 @@ import {
   type AlertSettingsIssue,
 } from "@/lib/alert-settings";
 import { insertTemplateVariable } from "@/lib/alert-template";
+import { recordHistorySample } from "@/lib/history";
 import {
   buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
@@ -1360,6 +1361,13 @@ export default function HomePage() {
     return map;
   }, [visibleQuotes]);
 
+  // Record every successful refresh into this browser's price history, so the
+  // /chart page can plot and analyse it later. Recording never throws.
+  useEffect(() => {
+    if (!visibleQuotes) return;
+    recordHistorySample(visibleQuotes);
+  }, [visibleQuotes]);
+
   const { bestBuy, bestSell, spreadValue, spreadPercent, profitPerThousandValue, liveSides } = useMemo(() => {
     const allBuy = (visibleQuotes?.exchanges ?? []).flatMap((exchange) => exchange.buy.offers);
     const allSell = (visibleQuotes?.exchanges ?? []).flatMap((exchange) => exchange.sell.offers);
@@ -1412,6 +1420,10 @@ export default function HomePage() {
                 <button key={currency} type="button" className={fiat === currency ? "selected" : ""} aria-pressed={fiat === currency} onClick={() => setFiat(currency)}>{currency}</button>
               ))}
             </div>
+            <a className="alert-link-button" href="/chart" aria-label="Price history chart">
+              <span className="alert-link-icon" aria-hidden="true">📈</span>
+              <span>Chart</span>
+            </a>
             <a className="alert-link-button" href="#telegram-alerts" aria-label="Telegram alert settings">
               <span className="alert-link-icon" aria-hidden="true">✈</span>
               <span>Alerts</span>
