@@ -194,6 +194,24 @@ function normalizeSample(value: unknown): HistorySample | null {
 }
 
 /**
+ * Validate raw sample rows from any source — localStorage, the history API,
+ * or a database — dropping junk, sorting by time, enforcing the retention
+ * window, and capping the store. Unknown exchanges are stripped.
+ */
+export function sanitizeHistorySamples(entries: readonly unknown[], now = Date.now()): HistorySample[] {
+  const samples: HistorySample[] = [];
+  for (const entry of entries) {
+    const sample = normalizeSample(entry);
+    if (sample && now - sample.t <= HISTORY_MAX_AGE_MS) samples.push(sample);
+  }
+  samples.sort((left, right) => left.t - right.t);
+  if (samples.length > HISTORY_MAX_SAMPLES) {
+    return samples.slice(samples.length - HISTORY_MAX_SAMPLES);
+  }
+  return samples;
+}
+
+/**
  * Parse a stored history blob: invalid JSON or an unknown shape yields an
  * empty store rather than throwing, rows are sorted by time, stale rows are
  * dropped, and unknown exchanges are stripped.
@@ -207,16 +225,7 @@ export function parseHistory(raw: string | null | undefined, now = Date.now()): 
     return { ...EMPTY_STORE, samples: [] };
   }
   if (!isRecord(data) || !Array.isArray(data.samples)) return { ...EMPTY_STORE, samples: [] };
-  const samples: HistorySample[] = [];
-  for (const entry of data.samples) {
-    const sample = normalizeSample(entry);
-    if (sample && now - sample.t <= HISTORY_MAX_AGE_MS) samples.push(sample);
-  }
-  samples.sort((left, right) => left.t - right.t);
-  if (samples.length > HISTORY_MAX_SAMPLES) {
-    return { version: HISTORY_VERSION, samples: samples.slice(samples.length - HISTORY_MAX_SAMPLES) };
-  }
-  return { version: HISTORY_VERSION, samples };
+  return { version: HISTORY_VERSION, samples: sanitizeHistorySamples(data.samples, now) };
 }
 
 function browserStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
@@ -442,4 +451,110 @@ export function buildHistoryExport(input: {
       points: series.points.map((point) => ({ t: iso(point.t), price: point.v })),
     })),
   };
+}
+
+// ---- Optional SQL history storage -----------------------------------------
+// The chart keeps working from localStorage alone; these helpers cover the
+// optional database configured on /chart. Settings live in this browser and
+// are sent only to this app's /api/history route, never anywhere else.
+
+export type HistoryDbDriver = "sqlite" | "postgres" | "mysql";
+
+export interface HistoryDbSettings {
+  driver: HistoryDbDriver;
+  url: string;
+}
+
+export const HISTORY_DB_STORAGE_KEY = "p2p_radar_history_db";
+const HISTORY_DB_URL_MAX_LENGTH = 500;
+export const HISTORY_DB_DRIVERS: readonly HistoryDbDriver[] = ["sqlite", "postgres", "mysql"];
+
+/** Human names for the driver chips and status lines. */
+export const HISTORY_DB_LABELS: Record<HistoryDbDriver, string> = {
+  sqlite: "SQLite",
+  postgres: "PostgreSQL",
+  mysql: "MySQL",
+};
+
+/** Connection placeholders shown while typing, per driver. */
+export const HISTORY_DB_PLACEHOLDERS: Record<HistoryDbDriver, string> = {
+  sqlite: "./data/p2p-history.db",
+  postgres: "postgresql://user:password@host:5432/database",
+  mysql: "mysql://user:password@host:3306/database",
+};
+
+/** Validate what the storage panel produced; null means "not usable". */
+export function normalizeHistoryDbSettings(raw: unknown): HistoryDbSettings | null {
+  if (!isRecord(raw)) return null;
+  const driver = raw.driver;
+  if (typeof driver !== "string" || !HISTORY_DB_DRIVERS.includes(driver as HistoryDbDriver)) return null;
+  const url = typeof raw.url === "string" ? raw.url.trim() : "";
+  if (!url || url.length > HISTORY_DB_URL_MAX_LENGTH) return null;
+  return { driver: driver as HistoryDbDriver, url };
+}
+
+export function loadHistoryDbSettings(): HistoryDbSettings | null {
+  const storage = browserStorage();
+  if (!storage) return null;
+  try {
+    return normalizeHistoryDbSettings(JSON.parse(storage.getItem(HISTORY_DB_STORAGE_KEY) ?? "null"));
+  } catch {
+    return null;
+  }
+}
+
+export function saveHistoryDbSettings(settings: HistoryDbSettings | null): void {
+  const storage = browserStorage();
+  if (!storage) return;
+  try {
+    if (settings) storage.setItem(HISTORY_DB_STORAGE_KEY, JSON.stringify(settings));
+    else storage.removeItem(HISTORY_DB_STORAGE_KEY);
+  } catch {
+    // Storage unavailable: the chart simply stays on the in-memory default.
+  }
+}
+
+type HistoryDbResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+async function historyDbRequest<T>(settings: HistoryDbSettings, body: Record<string, unknown>): Promise<HistoryDbResult<T>> {
+  try {
+    const response = await fetch("/api/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ ...body, storage: settings }),
+    });
+    const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+    if (!response.ok || data.error) {
+      return { ok: false, error: data.error ?? `History API returned ${response.status}.` };
+    }
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: "Could not reach the history API." };
+  }
+}
+
+/** Connection check used by the storage panel's Save & test button. */
+export async function testHistoryDb(settings: HistoryDbSettings): Promise<HistoryDbResult<{ ok: true }>> {
+  return historyDbRequest<{ ok: true }>(settings, { op: "test" });
+}
+
+/** Fire-and-forget append; the localStorage copy is written either way. */
+export async function appendHistoryDb(settings: HistoryDbSettings, samples: readonly HistorySample[]): Promise<boolean> {
+  if (samples.length === 0) return true;
+  const result = await historyDbRequest<{ ok: true; written: number }>(settings, { op: "append", samples });
+  return result.ok;
+}
+
+/** Read the stored samples for the chart; null means "unreachable, fall back". */
+export async function readHistoryDb(settings: HistoryDbSettings, since: number | null): Promise<HistoryStore | null> {
+  const result = await historyDbRequest<{ ok: true; samples: unknown[] }>(settings, { op: "read", since });
+  if (!result.ok) return null;
+  return { version: HISTORY_VERSION, samples: sanitizeHistorySamples(result.data.samples ?? []) };
+}
+
+/** Wipe the database copy (the chart's Clear history button, when connected). */
+export async function clearHistoryDb(settings: HistoryDbSettings): Promise<boolean> {
+  const result = await historyDbRequest<{ ok: true }>(settings, { op: "clear" });
+  return result.ok;
 }

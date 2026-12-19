@@ -55,7 +55,7 @@ import {
   type AlertSettingsIssue,
 } from "@/lib/alert-settings";
 import { insertTemplateVariable } from "@/lib/alert-template";
-import { recordHistorySample } from "@/lib/history";
+import { appendHistoryDb, extractHistorySample, loadHistoryDbSettings, recordHistorySample } from "@/lib/history";
 import {
   buildMarketSnapshot,
   DEFAULT_PRICE_MOVE_TEMPLATE,
@@ -1381,10 +1381,16 @@ export default function HomePage() {
   }, [visibleQuotes]);
 
   // Record every successful refresh into this browser's price history, so the
-  // /chart page can plot and analyse it later. Recording never throws.
+  // /chart page can plot and analyse it later. When a database is configured
+  // there, the same sample is sent to it as well; recording never throws and
+  // never delays the refresh either way.
   useEffect(() => {
     if (!visibleQuotes) return;
+    const sample = extractHistorySample(visibleQuotes);
+    if (!sample) return;
     recordHistorySample(visibleQuotes);
+    const database = loadHistoryDbSettings();
+    if (database) void appendHistoryDb(database, [sample]);
   }, [visibleQuotes]);
 
   const { bestBuy, bestSell, spreadValue, spreadPercent, profitPerThousandValue, liveSides } = useMemo(() => {

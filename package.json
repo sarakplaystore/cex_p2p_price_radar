@@ -9,12 +9,15 @@
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "mysql2": "^3.27.0",
     "next": "^15.5.29",
+    "pg": "^8.23.1",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
     "tsx": "^4.19.3",
