@@ -471,6 +471,64 @@ function OfferSide({
   );
 }
 
+/** Above this many entries the blocklist collapses into a dropdown, so a long
+ * list cannot fill the panel — and its unblock buttons cannot be hit by an
+ * accidental click. The × exists only while the dropdown is open. */
+const BLOCKLIST_DROPDOWN_THRESHOLD = 4;
+
+function BlocklistChipList({
+  merchants,
+  open,
+  onToggle,
+  onRemove,
+}: {
+  merchants: readonly BlockedMerchant[];
+  open: boolean;
+  onToggle: () => void;
+  onRemove: (key: string) => void;
+}) {
+  if (merchants.length === 0) {
+    return <span className="merchant-blocklist-empty">No merchant names blocked.</span>;
+  }
+  const collapsible = merchants.length > BLOCKLIST_DROPDOWN_THRESHOLD;
+  if (collapsible && !open) {
+    return (
+      <button type="button" className="blocklist-dropdown-toggle" aria-expanded={false} onClick={onToggle}>
+        ▾ {merchants.length} blocked — show list
+      </button>
+    );
+  }
+  return (
+    <>
+      {merchants.map((merchant, index) => {
+        const key = blockedMerchantKey(merchant);
+        const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
+        return (
+          <span className="merchant-blocklist-chip" key={key || `entry-${index}`}>
+            {label}
+            {merchant.ids.length > 0 ? (
+              <span
+                className="blocklist-chip-ids"
+                title={merchant.ids
+                  .map((id) => `${EXCHANGE_NAMES[id.exchange] ?? id.exchange} advertiser ID ${id.merchantId}`)
+                  .join("\n")}
+              >
+                ID {merchant.ids.length}
+              </span>
+            ) : null}
+            <button type="button" aria-label={`Unblock ${label} on all exchanges`} onClick={() => onRemove(key)}>×</button>
+          </span>
+        );
+      })}
+      {collapsible ? (
+        <button type="button" className="blocklist-dropdown-toggle" aria-expanded={true} onClick={onToggle}>
+          ▴ Hide list
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function MerchantBlocklistPanel({
   settings,
   onChange,
@@ -479,6 +537,7 @@ function MerchantBlocklistPanel({
   onChange: (settings: MerchantBlocklistSettings) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [listOpen, setListOpen] = useState(false);
   const trimmedDraft = draft.trim();
   const alreadyBlocked = findBlockedMerchant(settings.merchants, trimmedDraft) !== null;
   // Anonymous ads all share one placeholder name, so a typed block is only
@@ -539,27 +598,18 @@ function MerchantBlocklistPanel({
           “{trimmedDraft}” is the placeholder anonymous ads share, so it cannot be blocked by name. Use the block button on the ad itself and it is matched by advertiser ID instead.
         </p>
       ) : null}
-      <div className="merchant-blocklist-list" aria-label="Blocked merchants">
-        {settings.merchants.length > 0 ? settings.merchants.map((merchant, index) => {
-          const key = blockedMerchantKey(merchant);
-          const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
-          return (
-            <span className="merchant-blocklist-chip" key={key || `entry-${index}`}>
-              {label}
-              {merchant.ids.length > 0 ? (
-                <span
-                  className="blocklist-chip-ids"
-                  title={merchant.ids
-                    .map((id) => `${EXCHANGE_NAMES[id.exchange] ?? id.exchange} advertiser ID ${id.merchantId}`)
-                    .join("\n")}
-                >
-                  ID {merchant.ids.length}
-                </span>
-              ) : null}
-              <button type="button" aria-label={`Unblock ${label} on all exchanges`} onClick={() => removeMerchant(key)}>×</button>
-            </span>
-          );
-        }) : <span className="merchant-blocklist-empty">No merchant names blocked.</span>}
+      <div
+        className={`merchant-blocklist-list${
+          settings.merchants.length > BLOCKLIST_DROPDOWN_THRESHOLD && listOpen ? " is-scrollable" : ""
+        }`}
+        aria-label="Blocked merchants"
+      >
+        <BlocklistChipList
+          merchants={settings.merchants}
+          open={listOpen}
+          onToggle={() => setListOpen((value) => !value)}
+          onRemove={removeMerchant}
+        />
       </div>
       <p className="merchant-blocklist-note">
         {settings.enabled
