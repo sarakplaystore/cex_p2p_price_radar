@@ -141,6 +141,18 @@ ARBITRAGE_MESSAGE_TEMPLATE=🚨 {exchange} USDT/{fiat}: {profitPercentSigned} pr
 
 Price-move baselines and cooldowns live in memory per server instance, like the arbitrage de-duplication, so a cold start records a fresh baseline instead of alerting on the first price it sees. Keep the dashboard open (it checks every 30 seconds) or schedule the check endpoint for continuous coverage; a scheduled check that lands on a cold instance starts from a new baseline.
 
+## Price history chart
+
+The **Chart** link in the dashboard's top bar opens `/chart`, a CoinMarketCap-style price chart of the recorded ABA Bank USDT market, kept for later analysis:
+
+- **Recording.** Every successful dashboard refresh (every 30 seconds) stores the best buy and sell price per exchange in this browser's `localStorage` (`p2p_radar_history`). Recording happens after the refresh succeeds, never throws, and never leaves the browser — no server storage or API keys. A sample is at most one per 20 seconds per fiat market, so switching USD/KHR quickly cannot duplicate rows.
+- **Controls.** Buy or sell side, one or more lines (market best across exchanges, or Binance/OKX/Bybit/Bitget individually), ranges `24h` / `1W` / `1M` / `1Y` / `All`, a linear/log y-axis toggle, and the USD/KHR switch. The right-hand axis and the current-price pill mirror the CoinMarketCap layout; hovering shows a crosshair with every visible line priced at that moment.
+- **Analysis.** The cards under the chart report the current price, change over the range (absolute and percent), range high, range low, average, and the number of samples in range; the footnote adds the population standard deviation (σ), the exact range window, and when the last sample was recorded.
+- **Export / clear.** **Export JSON** downloads the current view — every sample in the selected range plus the computed statistics, with ISO timestamps — as `p2p-history-<fiat>-<date>.json` for later analysis. **Clear history** wipes the recording for both fiat markets.
+- **Retention.** The last 24 hours stay at full resolution, samples older than a day merge into 5-minute buckets, samples older than a week into 30-minute buckets (weighted by how many refreshes each row already averages), rows past 60 days are dropped, and the store is capped at 12,000 samples so it always fits the browser quota.
+
+History lives in the browser that recorded it: keep the dashboard open on the device where you want the history to accumulate, and open `/chart` there to read it. The chart reloads every 15 seconds and listens for `storage` events, so it stays current while the dashboard refreshes in another tab.
+
 ## Deploy to Vercel
 
 Import this repository into Vercel and keep the detected **Next.js** framework and default build settings. The `/api/quotes` route calls each exchange's public P2P marketplace endpoint server-side, so the browser does not make cross-origin exchange requests. There are no secrets to configure.

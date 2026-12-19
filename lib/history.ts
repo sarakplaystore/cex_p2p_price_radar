@@ -1,0 +1,445 @@
+import { EXCHANGES, bestSideOffer, type ExchangeId, type FiatCurrency, type QuotesPayload } from "./p2p";
+
+/** localStorage key holding the recorded P2P price history. */
+export const HISTORY_STORAGE_KEY = "p2p_radar_history";
+export const HISTORY_VERSION = 1;
+/** Upper bound on stored samples, so months of recording fit in the browser quota. */
+export const HISTORY_MAX_SAMPLES = 12_000;
+/** Samples older than this are dropped on every write. */
+export const HISTORY_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
+/** Per fiat: no two samples closer together than this, however often the page re-renders. */
+export const HISTORY_MIN_GAP_MS = 20_000;
+/** Full-resolution window: everything newer is stored sample by sample. */
+export const HISTORY_FULL_TIER_MS = 24 * 60 * 60 * 1000;
+/** Between 24 hours and 7 days old, samples merge into 5-minute buckets. */
+export const HISTORY_MID_TIER_MS = 7 * 24 * 60 * 60 * 1000;
+export const HISTORY_MID_BUCKET_MS = 5 * 60 * 1000;
+/** Beyond 7 days, 30-minute buckets keep two months of history in a few thousand rows. */
+export const HISTORY_OLD_BUCKET_MS = 30 * 60 * 1000;
+
+export type HistorySide = "buy" | "sell";
+/** A chart line: the market-best price across exchanges, or one exchange's own best ad. */
+export type HistorySeriesKey = "best" | ExchangeId;
+
+export interface HistorySample {
+  /** Epoch milliseconds of the refresh that produced the sample. */
+  t: number;
+  fiat: FiatCurrency;
+  /** Best (cheapest) buy price per exchange; absent when that side was unavailable. */
+  buy: Partial<Record<ExchangeId, number>>;
+  /** Best (highest) sell price per exchange; absent when that side was unavailable. */
+  sell: Partial<Record<ExchangeId, number>>;
+  /** How many raw refreshes this row averages; absent (= 1) for fresh samples. */
+  n?: number;
+}
+
+export interface HistoryStore {
+  version: number;
+  samples: HistorySample[];
+}
+
+export interface HistoryPoint {
+  t: number;
+  v: number;
+}
+
+export interface HistoryStats {
+  count: number;
+  first: number;
+  last: number;
+  high: number;
+  low: number;
+  avg: number;
+  change: number;
+  /** Percent change from first to last; null when the first price is zero. */
+  changePercent: number | null;
+  /** Population standard deviation of the values in the range. */
+  stdDev: number;
+  startTime: number;
+  endTime: number;
+}
+
+const EMPTY_STORE: HistoryStore = { version: HISTORY_VERSION, samples: [] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiat(value: unknown): value is FiatCurrency {
+  return value === "USD" || value === "KHR";
+}
+
+function isPrice(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+const EXCHANGE_IDS: readonly ExchangeId[] = EXCHANGES.map((exchange) => exchange.id);
+
+/**
+ * One history row from a quotes payload: the best ad per exchange on each
+ * side, exactly what the dashboard is showing right now.
+ */
+export function extractHistorySample(payload: QuotesPayload, at = Date.now()): HistorySample | null {
+  const buy: Partial<Record<ExchangeId, number>> = {};
+  const sell: Partial<Record<ExchangeId, number>> = {};
+  for (const quote of payload.exchanges) {
+    const bestBuy = bestSideOffer(quote, "buy");
+    if (bestBuy) buy[quote.id] = bestBuy.price;
+    const bestSell = bestSideOffer(quote, "sell");
+    if (bestSell) sell[quote.id] = bestSell.price;
+  }
+  if (Object.keys(buy).length === 0 && Object.keys(sell).length === 0) return null;
+  return { t: at, fiat: payload.fiat, buy, sell };
+}
+
+function sampleWeight(sample: HistorySample): number {
+  return typeof sample.n === "number" && Number.isFinite(sample.n) && sample.n >= 1 ? sample.n : 1;
+}
+
+/** Weighted average of two rows for the same fiat and time bucket. */
+function mergePair(a: HistorySample, b: HistorySample, t: number): HistorySample {
+  const weightA = sampleWeight(a);
+  const weightB = sampleWeight(b);
+  const blend = (side: HistorySide): Partial<Record<ExchangeId, number>> => {
+    const out: Partial<Record<ExchangeId, number>> = {};
+    const pricesA = a[side];
+    const pricesB = b[side];
+    for (const id of EXCHANGE_IDS) {
+      const priceA = pricesA[id];
+      const priceB = pricesB[id];
+      const weight = (priceA !== undefined ? weightA : 0) + (priceB !== undefined ? weightB : 0);
+      if (weight === 0) continue;
+      out[id] = ((priceA ?? 0) * weightA + (priceB ?? 0) * weightB) / weight;
+    }
+    return out;
+  };
+  return { t, fiat: a.fiat, buy: blend("buy"), sell: blend("sell"), n: weightA + weightB };
+}
+
+/**
+ * Age-tiered retention: recent samples stay exact, older ones merge into
+ * fixed time buckets (weighted by how many refreshes they already average),
+ * so the store can hold months of history without growing without bound.
+ * Bucket starts are epoch-aligned, so re-running this is idempotent.
+ */
+export function compressSamples(samples: readonly HistorySample[], now = Date.now()): HistorySample[] {
+  const kept: HistorySample[] = [];
+  const groups = new Map<string, HistorySample>();
+  for (const sample of samples) {
+    const age = now - sample.t;
+    if (age <= HISTORY_FULL_TIER_MS) {
+      kept.push(sample);
+      continue;
+    }
+    const bucketMs = age <= HISTORY_MID_TIER_MS ? HISTORY_MID_BUCKET_MS : HISTORY_OLD_BUCKET_MS;
+    const start = Math.floor(sample.t / bucketMs) * bucketMs;
+    const key = `${sample.fiat}:${start}`;
+    const existing = groups.get(key);
+    groups.set(key, existing ? mergePair(existing, sample, start) : { ...sample, t: start });
+  }
+  const merged = [...kept, ...groups.values()];
+  merged.sort((left, right) => left.t - right.t);
+  return merged;
+}
+
+function pruneByAge(samples: readonly HistorySample[], now: number): HistorySample[] {
+  return samples.filter((sample) => now - sample.t <= HISTORY_MAX_AGE_MS);
+}
+
+/**
+ * Append one sample: drops rows past the retention window, enforces the
+ * per-fiat minimum gap (so a re-render cannot duplicate a sample), merges
+ * aged rows into buckets, and caps the store.
+ */
+export function appendSample(store: HistoryStore, sample: HistorySample, now = Date.now()): HistoryStore {
+  const pruned = pruneByAge(store.samples, now);
+  let lastSameFiat: HistorySample | null = null;
+  for (let index = pruned.length - 1; index >= 0; index -= 1) {
+    if (pruned[index].fiat === sample.fiat) {
+      lastSameFiat = pruned[index];
+      break;
+    }
+  }
+  if (lastSameFiat && sample.t - lastSameFiat.t < HISTORY_MIN_GAP_MS) {
+    return pruned.length === store.samples.length ? store : { ...store, samples: pruned };
+  }
+  let samples = compressSamples([...pruned, sample], now);
+  if (samples.length > HISTORY_MAX_SAMPLES) {
+    samples = samples.slice(samples.length - HISTORY_MAX_SAMPLES);
+  }
+  return { ...store, samples };
+}
+
+function normalizeSide(value: unknown): Partial<Record<ExchangeId, number>> {
+  const out: Partial<Record<ExchangeId, number>> = {};
+  if (!isRecord(value)) return out;
+  for (const id of EXCHANGE_IDS) {
+    const price = value[id];
+    if (isPrice(price)) out[id] = price;
+  }
+  return out;
+}
+
+function normalizeSample(value: unknown): HistorySample | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.t !== "number" || !Number.isFinite(value.t) || !isFiat(value.fiat)) return null;
+  const buy = normalizeSide(value.buy);
+  const sell = normalizeSide(value.sell);
+  if (Object.keys(buy).length === 0 && Object.keys(sell).length === 0) return null;
+  const sample: HistorySample = { t: value.t, fiat: value.fiat, buy, sell };
+  if (typeof value.n === "number" && Number.isFinite(value.n) && value.n > 1) {
+    sample.n = Math.round(value.n);
+  }
+  return sample;
+}
+
+/**
+ * Parse a stored history blob: invalid JSON or an unknown shape yields an
+ * empty store rather than throwing, rows are sorted by time, stale rows are
+ * dropped, and unknown exchanges are stripped.
+ */
+export function parseHistory(raw: string | null | undefined, now = Date.now()): HistoryStore {
+  if (!raw) return { ...EMPTY_STORE, samples: [] };
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ...EMPTY_STORE, samples: [] };
+  }
+  if (!isRecord(data) || !Array.isArray(data.samples)) return { ...EMPTY_STORE, samples: [] };
+  const samples: HistorySample[] = [];
+  for (const entry of data.samples) {
+    const sample = normalizeSample(entry);
+    if (sample && now - sample.t <= HISTORY_MAX_AGE_MS) samples.push(sample);
+  }
+  samples.sort((left, right) => left.t - right.t);
+  if (samples.length > HISTORY_MAX_SAMPLES) {
+    return { version: HISTORY_VERSION, samples: samples.slice(samples.length - HISTORY_MAX_SAMPLES) };
+  }
+  return { version: HISTORY_VERSION, samples };
+}
+
+function browserStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.localStorage;
+  } catch {
+    // Storage can be disabled (private mode, blocked cookies): history then
+    // lives for the session only and the chart falls back to what it has.
+    return null;
+  }
+}
+
+export function loadHistory(): HistoryStore {
+  const storage = browserStorage();
+  if (!storage) return { version: HISTORY_VERSION, samples: [] };
+  try {
+    return parseHistory(storage.getItem(HISTORY_STORAGE_KEY));
+  } catch {
+    return { version: HISTORY_VERSION, samples: [] };
+  }
+}
+
+/** Persist the store; on quota pressure it retries once with the older half. */
+export function saveHistory(store: HistoryStore): boolean {
+  const storage = browserStorage();
+  if (!storage) return false;
+  const write = (value: HistoryStore) => storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(value));
+  try {
+    write(store);
+    return true;
+  } catch {
+    try {
+      write({ ...store, samples: store.samples.slice(Math.floor(store.samples.length / 2)) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function clearStoredHistory(): void {
+  const storage = browserStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(HISTORY_STORAGE_KEY);
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
+}
+
+/**
+ * Record what the dashboard is showing into this browser's history. Any
+ * storage failure is swallowed: recording must never break a refresh.
+ */
+export function recordHistorySample(payload: QuotesPayload, now = Date.now()): HistoryStore | null {
+  try {
+    const sample = extractHistorySample(payload, now);
+    if (!sample) return null;
+    const store = appendSample(loadHistory(), sample, now);
+    saveHistory(store);
+    return store;
+  } catch {
+    return null;
+  }
+}
+
+export const HISTORY_RANGES = ["24h", "1W", "1M", "1Y", "All"] as const;
+export type HistoryRange = (typeof HISTORY_RANGES)[number];
+
+/** Start of a range in epoch ms; null means "everything recorded". */
+export function rangeStart(range: HistoryRange, now = Date.now()): number | null {
+  const hour = 60 * 60 * 1000;
+  switch (range) {
+    case "24h":
+      return now - 24 * hour;
+    case "1W":
+      return now - 7 * 24 * hour;
+    case "1M":
+      return now - 30 * 24 * hour;
+    case "1Y":
+      return now - 365 * 24 * hour;
+    default:
+      return null;
+  }
+}
+
+export function filterRange(samples: readonly HistorySample[], start: number | null): HistorySample[] {
+  return start === null ? [...samples] : samples.filter((sample) => sample.t >= start);
+}
+
+/**
+ * One chart line: for "best", the cheapest buy (or highest sell) ad across
+ * every exchange that reported one; otherwise that exchange's own best ad.
+ */
+export function seriesPoints(
+  samples: readonly HistorySample[],
+  side: HistorySide,
+  key: HistorySeriesKey,
+): HistoryPoint[] {
+  const points: HistoryPoint[] = [];
+  for (const sample of samples) {
+    const prices = side === "buy" ? sample.buy : sample.sell;
+    let value: number | undefined;
+    if (key === "best") {
+      for (const id of EXCHANGE_IDS) {
+        const price = prices[id];
+        if (price === undefined) continue;
+        if (value === undefined || (side === "buy" ? price < value : price > value)) value = price;
+      }
+    } else {
+      value = prices[key];
+    }
+    if (value !== undefined) points.push({ t: sample.t, v: value });
+  }
+  return points;
+}
+
+export function computeStats(points: readonly HistoryPoint[]): HistoryStats | null {
+  if (points.length === 0) return null;
+  let high = points[0].v;
+  let low = points[0].v;
+  let sum = 0;
+  let sumSquares = 0;
+  for (const point of points) {
+    if (point.v > high) high = point.v;
+    if (point.v < low) low = point.v;
+    sum += point.v;
+    sumSquares += point.v * point.v;
+  }
+  const count = points.length;
+  const first = points[0].v;
+  const last = points[count - 1].v;
+  const avg = sum / count;
+  const variance = Math.max(0, sumSquares / count - avg * avg);
+  return {
+    count,
+    first,
+    last,
+    high,
+    low,
+    avg,
+    change: last - first,
+    changePercent: first !== 0 ? ((last - first) / first) * 100 : null,
+    stdDev: Math.sqrt(variance),
+    startTime: points[0].t,
+    endTime: points[count - 1].t,
+  };
+}
+
+/**
+ * Bucket-average a line down to at most `maxPoints` rows for rendering.
+ * The final point is always kept exactly, so the current-price badge and
+ * the "last" statistic stay true to the data.
+ */
+export function downsample(points: readonly HistoryPoint[], maxPoints: number): HistoryPoint[] {
+  if (points.length <= maxPoints || maxPoints < 2) return [...points];
+  const step = Math.ceil(points.length / maxPoints);
+  const out: HistoryPoint[] = [];
+  for (let start = 0; start < points.length; start += step) {
+    const end = Math.min(start + step, points.length);
+    let sum = 0;
+    for (let index = start; index < end; index += 1) sum += points[index].v;
+    out.push({ t: points[start].t, v: sum / (end - start) });
+  }
+  const lastPoint = points[points.length - 1];
+  out[out.length - 1] = { t: lastPoint.t, v: lastPoint.v };
+  return out;
+}
+
+/** Dashboard-style price label: $1.0010 / KHR 4,105. */
+export function formatHistoryPrice(value: number, fiat: FiatCurrency): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: fiat,
+    minimumFractionDigits: fiat === "USD" ? 3 : 0,
+    maximumFractionDigits: fiat === "USD" ? 4 : 2,
+  }).format(value);
+}
+
+/** Compact axis label in the CoinMarketCap spirit: 1.001 / 4,105 / 46.95K. */
+export function formatAxisPrice(value: number, fiat: FiatCurrency): string {
+  if (value >= 10_000) return `${(value / 1000).toFixed(2)}K`;
+  if (fiat === "USD") {
+    if (value >= 100) return value.toFixed(2);
+    if (value >= 1) return value.toFixed(3);
+    return value.toFixed(4);
+  }
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: value < 10 ? 2 : 0 }).format(value);
+}
+
+export interface HistoryExportSeries {
+  key: HistorySeriesKey;
+  side: HistorySide;
+  label: string;
+  stats: HistoryStats | null;
+  points: HistoryPoint[];
+}
+
+/** JSON-ready snapshot of the current view, for downloading and later analysis. */
+export function buildHistoryExport(input: {
+  fiat: FiatCurrency;
+  range: HistoryRange;
+  series: HistoryExportSeries[];
+  recordedSamples: number;
+  exportedAt?: number;
+}): Record<string, unknown> {
+  const iso = (time: number) => new Date(time).toISOString();
+  return {
+    exportedAt: iso(input.exportedAt ?? Date.now()),
+    asset: "USDT",
+    fiat: input.fiat,
+    paymentMethod: "ABA Bank",
+    range: input.range,
+    recordedSamples: input.recordedSamples,
+    series: input.series.map((series) => ({
+      key: series.key,
+      side: series.side,
+      label: series.label,
+      stats: series.stats
+        ? { ...series.stats, start: iso(series.stats.startTime), end: iso(series.stats.endTime) }
+        : null,
+      points: series.points.map((point) => ({ t: iso(point.t), price: point.v })),
+    })),
+  };
+}
