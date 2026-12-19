@@ -465,6 +465,20 @@ export function computeStats(points: readonly HistoryPoint[]): HistoryStats | nu
 }
 
 /**
+ * Copy of a line with its final (current) price replaced by a manual
+ * override value — the chart's "correct this number" input. Display only:
+ * the caller's original points (and the recorded history behind them) are
+ * never mutated. An unusable value or an empty line returns an unchanged
+ * copy.
+ */
+export function withLastPointOverride(points: readonly HistoryPoint[], value: number): HistoryPoint[] {
+  const copy = [...points];
+  if (copy.length === 0 || !Number.isFinite(value) || value <= 0) return copy;
+  copy[copy.length - 1] = { ...copy[copy.length - 1]!, v: value };
+  return copy;
+}
+
+/**
  * Bucket-average a line down to at most `maxPoints` rows for rendering.
  * The final point is always kept exactly, so the current-price badge and
  * the "last" statistic stay true to the data.

@@ -17,6 +17,7 @@ import {
   parseHistory,
   rangeStart,
   seriesPoints,
+  withLastPointOverride,
   type HistorySample,
 } from "../lib/history";
 import type { ExchangeQuote, QuotesPayload } from "../lib/p2p";
@@ -271,6 +272,23 @@ test("downsample keeps the last point exact and caps the length", () => {
 
   const small = downsample(points.slice(0, 50), 100);
   assert.equal(small.length, 50, "already-small lines pass through untouched");
+});
+
+test("withLastPointOverride replaces only the current price and never mutates the input", () => {
+  const points = [{ t: 1, v: 1.001 }, { t: 2, v: 1.002 }, { t: 3, v: 1.003 }];
+  const patched = withLastPointOverride(points, 1.005);
+
+  assert.deepEqual(patched, [{ t: 1, v: 1.001 }, { t: 2, v: 1.002 }, { t: 3, v: 1.005 }]);
+  assert.deepEqual(points, [{ t: 1, v: 1.001 }, { t: 2, v: 1.002 }, { t: 3, v: 1.003 }], "original stays untouched");
+
+  // Unusable values and empty lines fall through as unchanged copies.
+  assert.deepEqual(withLastPointOverride(points, Number.NaN), points);
+  assert.deepEqual(withLastPointOverride(points, -1), points);
+  assert.deepEqual(withLastPointOverride([], 1.005), []);
+  // Stats recomputed over the patched line see the corrected current price.
+  const stats = computeStats(patched);
+  assert.equal(stats?.last, 1.005);
+  assert.equal(stats?.high, 1.005);
 });
 
 test("rangeStart maps each range to a window and All to everything", () => {
