@@ -479,22 +479,43 @@ export function withLastPointOverride(points: readonly HistoryPoint[], value: nu
 }
 
 /**
- * Bucket-average a line down to at most `maxPoints` rows for rendering.
- * The final point is always kept exactly, so the current-price badge and
- * the "last" statistic stay true to the data.
+ * Reduce a line to at most `maxPoints` rows for rendering without smoothing
+ * away brief price spikes. Each interior time bucket keeps its minimum and
+ * maximum in chronological order; the first and latest points stay exact.
  */
 export function downsample(points: readonly HistoryPoint[], maxPoints: number): HistoryPoint[] {
-  if (points.length <= maxPoints || maxPoints < 2) return [...points];
-  const step = Math.ceil(points.length / maxPoints);
-  const out: HistoryPoint[] = [];
-  for (let start = 0; start < points.length; start += step) {
-    const end = Math.min(start + step, points.length);
-    let sum = 0;
-    for (let index = start; index < end; index += 1) sum += points[index].v;
-    out.push({ t: points[start].t, v: sum / (end - start) });
+  const limit = Number.isFinite(maxPoints) ? Math.floor(maxPoints) : points.length;
+  if (points.length === 0 || limit <= 0) return [];
+  if (points.length <= limit) return [...points];
+
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  if (limit === 1) return [last];
+  // With fewer than four slots there is not room for both endpoints and a
+  // min/max pair. Keep the endpoints and never exceed the caller's budget.
+  if (limit < 4) return [first, last];
+
+  const interiorCount = points.length - 2;
+  const bucketCount = Math.floor((limit - 2) / 2);
+  const out: HistoryPoint[] = [first];
+  for (let bucket = 0; bucket < bucketCount; bucket += 1) {
+    const start = 1 + Math.floor((bucket * interiorCount) / bucketCount);
+    const end = 1 + Math.floor(((bucket + 1) * interiorCount) / bucketCount);
+    let minIndex = start;
+    let maxIndex = start;
+    for (let index = start + 1; index < end; index += 1) {
+      if (points[index].v < points[minIndex].v) minIndex = index;
+      if (points[index].v > points[maxIndex].v) maxIndex = index;
+    }
+    if (minIndex === maxIndex) {
+      out.push(points[minIndex]!);
+    } else if (minIndex < maxIndex) {
+      out.push(points[minIndex]!, points[maxIndex]!);
+    } else {
+      out.push(points[maxIndex]!, points[minIndex]!);
+    }
   }
-  const lastPoint = points[points.length - 1];
-  out[out.length - 1] = { t: lastPoint.t, v: lastPoint.v };
+  out.push(last);
   return out;
 }
 
