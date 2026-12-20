@@ -200,7 +200,7 @@ test("parseHistory survives garbage and validates rows", () => {
       [NOW - 100, "KHR"],
     ],
   );
-  assert.equal(store.samples[1].buy.doge, undefined);
+  assert.equal("doge" in store.samples[1].buy, false);
   assert.equal(store.samples[1].buy.binance, undefined);
   assert.equal(store.samples[1].sell.binance, 1.004);
 });
@@ -263,15 +263,23 @@ test("computeStats reports high, low, average, change, and deviation", () => {
   assert.equal(computeStats([]), null);
 });
 
-test("downsample keeps the last point exact and caps the length", () => {
+test("downsample preserves endpoints and price extremes without exceeding its budget", () => {
   const points = Array.from({ length: 500 }, (_, index) => ({ t: NOW - (500 - index) * 30_000, v: 1 + index / 1000 }));
+  points[77] = { ...points[77]!, v: 0.9 };
+  points[344] = { ...points[344]!, v: 1.6 };
+
   const drawn = downsample(points, 100);
   assert.ok(drawn.length <= 100);
   assert.ok(drawn.length >= 2);
-  assert.deepEqual(drawn[drawn.length - 1], points[points.length - 1]);
+  assert.deepEqual(drawn[0], points[0], "the first point stays exact");
+  assert.deepEqual(drawn[drawn.length - 1], points[points.length - 1], "the latest point stays exact");
+  assert.ok(drawn.some((point) => point.t === points[77]!.t && point.v === 0.9), "a brief low is retained");
+  assert.ok(drawn.some((point) => point.t === points[344]!.t && point.v === 1.6), "a brief high is retained");
+  assert.deepEqual(drawn.map((point) => point.t), [...drawn.map((point) => point.t)].sort((a, b) => a - b));
 
   const small = downsample(points.slice(0, 50), 100);
   assert.equal(small.length, 50, "already-small lines pass through untouched");
+  assert.deepEqual(downsample(points, 1), [points[points.length - 1]], "a one-point budget keeps the latest value");
 });
 
 test("withLastPointOverride replaces only the current price and never mutates the input", () => {

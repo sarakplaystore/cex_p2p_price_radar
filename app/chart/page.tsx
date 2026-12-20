@@ -146,7 +146,7 @@ export default function ChartPage() {
   const [side, setSide] = useState<HistorySide>("buy");
   const [range, setRange] = useState<HistoryRange>("All");
   const [logScale, setLogScale] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["okx"]);
+  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["best"]);
   /**
    * A manual price correction typed into the toolbar: it replaces the
    * current (last) price of the line it was typed for, in the fiat market it
@@ -178,7 +178,10 @@ export default function ChartPage() {
   const [draftUrl, setDraftUrl] = useState("");
   const [storageStatus, setStorageStatus] = useState<StorageStatus>({ kind: "idle" });
   const [storageNote, setStorageNote] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const [adPosition, setAdPosition] = useState(DEFAULT_AD_POSITION);
+  const historyRequestVersionRef = useRef(0);
+  const clearingHistoryRef = useRef(false);
   const [positionNote, setPositionNote] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -228,11 +231,36 @@ export default function ChartPage() {
   // button that opened it.
   useEffect(() => {
     if (!settingsOpen) return;
-    settingsDialogRef.current?.focus();
+    const dialog = settingsDialogRef.current;
+    dialog?.focus();
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSettingsOpen(false);
+      if (event.key === "Escape") {
+        setSettingsOpen(false);
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === dialog || !dialog.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
@@ -250,13 +278,14 @@ export default function ChartPage() {
     let cancelled = false;
     let busy = false;
     const refresh = async () => {
-      if (busy) return;
+      if (busy || clearingHistoryRef.current) return;
       busy = true;
+      const requestVersion = historyRequestVersionRef.current;
       try {
         if (dbSettings) {
           const since = rangeStart(range, Date.now());
           const remote = await readHistoryDb(dbSettings, since);
-          if (cancelled) return;
+          if (cancelled || requestVersion !== historyRequestVersionRef.current) return;
           if (remote) {
             setStore(remote);
             setStorageNote(null);
@@ -264,7 +293,7 @@ export default function ChartPage() {
           }
           setStorageNote("Database unreachable — showing this browser's history.");
         }
-        if (cancelled) return;
+        if (cancelled || requestVersion !== historyRequestVersionRef.current) return;
         setStore(loadHistory());
       } finally {
         busy = false;
@@ -289,7 +318,7 @@ export default function ChartPage() {
   useLayoutEffect(() => {
     const node = panelRef.current;
     if (!node) return;
-    const update = () => setSvgWidth(Math.max(320, node.clientWidth));
+    const update = () => setSvgWidth(Math.max(1, node.clientWidth));
     update();
     const observer = new ResizeObserver(update);
     observer.observe(node);
@@ -336,6 +365,12 @@ export default function ChartPage() {
   }, [activeDefs, rangeSamples, side, activeOverride]);
 
   const primary = seriesData.find((entry) => entry.drawn.length > 0) ?? null;
+  const marketBestPoints = useMemo(() => seriesPoints(rangeSamples, side, "best"), [rangeSamples, side]);
+  const otherSide: HistorySide = side === "buy" ? "sell" : "buy";
+  const otherSideBestPoints = useMemo(
+    () => seriesPoints(rangeSamples, otherSide, "best"),
+    [rangeSamples, otherSide],
+  );
 
   // ---- Geometry -----------------------------------------------------------
   const height = svgWidth < 720 ? 320 : 430;
@@ -448,7 +483,7 @@ export default function ChartPage() {
     const payload = buildHistoryExport({
       fiat,
       range,
-      recordedSamples: fiatSamples.length,
+      recordedSamples: rangeSamples.length,
       series: seriesData.map((entry) => ({
         key: entry.def.key,
         side,
@@ -463,17 +498,42 @@ export default function ChartPage() {
     anchor.href = url;
     anchor.download = `p2p-history-${fiat}-${new Date().toISOString().slice(0, 10)}.json`;
     anchor.click();
-    URL.revokeObjectURL(url);
-    setActionNote(`Exported ${fiatSamples.length} ${fiat} samples for later analysis.`);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    setActionNote(`Exported ${rangeSamples.length} ${fiat} samples from ${range}.`);
     setSettingsOpen(false);
-  }, [fiat, range, fiatSamples, seriesData, side, adPosition]);
+  }, [fiat, range, rangeSamples, seriesData, side, adPosition]);
 
-  const clearHistory = useCallback(() => {
-    const where = dbSettings ? "from the database and this browser" : "for both fiat markets";
+  const clearHistory = useCallback(async () => {
+    const database = dbSettings;
+    const where = database ? "from the database and this browser" : "for both fiat markets";
     if (!window.confirm(`Clear the recorded price history ${where}?`)) return;
+
+    // Invalidate a read already in flight so its stale response cannot refill
+    // the chart after the user has just cleared it.
+    historyRequestVersionRef.current += 1;
     clearStoredHistory();
     setStore({ version: HISTORY_VERSION, samples: [] });
-    if (dbSettings) void clearHistoryDb(dbSettings);
+    setStorageNote(null);
+
+    if (database) {
+      clearingHistoryRef.current = true;
+      setClearingHistory(true);
+      setStorageStatus({ kind: "saving", message: "Clearing database history…" });
+      const databaseCleared = await clearHistoryDb(database);
+      clearingHistoryRef.current = false;
+      setClearingHistory(false);
+      if (!databaseCleared) {
+        const message = "Could not clear database history. Its samples may reappear when the connection returns.";
+        setStorageStatus({ kind: "error", message });
+        setStorageNote(message);
+        setActionNote("Browser history was cleared, but database history was not.");
+        return;
+      }
+      setStorageStatus({ kind: "ok", message: "History cleared from this browser and the database." });
+    } else {
+      setStorageStatus({ kind: "idle" });
+    }
+
     setActionNote("History cleared.");
     setSettingsOpen(false);
   }, [dbSettings]);
@@ -498,10 +558,22 @@ export default function ChartPage() {
       setStorageStatus({ kind: "error", message: result.error });
       return;
     }
+    const seed = loadHistory().samples.slice(-DB_SEED_LIMIT);
+    if (seed.length > 0) {
+      setStorageStatus({ kind: "saving", message: `Uploading ${seed.length} recent samples…` });
+      const uploaded = await appendHistoryDb(settings, seed);
+      if (!uploaded) {
+        setStorageStatus({
+          kind: "error",
+          message: "The connection test passed, but local history could not be copied. Existing storage was left unchanged; try again.",
+        });
+        return;
+      }
+    }
+    // Do not switch reads to the database until seeding has finished; otherwise
+    // the first poll can win the race and briefly replace the chart with empty history.
     saveHistoryDbSettings(settings);
     setDbSettings(settings);
-    const seed = loadHistory().samples.slice(-DB_SEED_LIMIT);
-    if (seed.length > 0) void appendHistoryDb(settings, seed);
     setStorageStatus({
       kind: "ok",
       message: `Connected to ${HISTORY_DB_LABELS[settings.driver]}${
@@ -522,7 +594,8 @@ export default function ChartPage() {
 
   // ---- Derived display values --------------------------------------------
   const primaryStats = primary?.stats ?? null;
-  const lastSample = fiatSamples.length ? fiatSamples[fiatSamples.length - 1] : null;
+  const lastSample = rangeSamples.length ? rangeSamples[rangeSamples.length - 1] : null;
+  const hasAnyHistory = store.samples.length > 0;
   const badgeValue = primary && primary.drawn.length ? primary.drawn[primary.drawn.length - 1] : null;
   // Strict confirm rule: the draft in the box never reaches the chart by
   // itself — only Apply/Enter promotes it to `priceOverride`, and a stale or
@@ -573,13 +646,33 @@ export default function ChartPage() {
       : primaryStats.change > 0
         ? "#1fd18a"
         : "#ff6b6b";
-  const emptyMessage = fiatSamples.length === 0
-    ? null
-    : rangeSamples.length === 0
-      ? "No samples in this range — try a wider range."
-      : primary === null
-        ? "No data for the selected series in this range."
-        : null;
+  const databaseRangeMayHaveOlderSamples = dbSettings !== null && range !== "All";
+  const emptyTitle =
+    rangeSamples.length > 0
+      ? "Nothing to plot for this selection."
+      : databaseRangeMayHaveOlderSamples
+        ? `No ${fiat} samples in ${range}.`
+        : fiatSamples.length > 0
+          ? "No samples in this range."
+          : `No ${fiat} history recorded yet.`;
+  const emptyDescription =
+    rangeSamples.length > 0
+      ? marketBestPoints.length > 0
+        ? "The selected exchange line has no data for this side. Show Market best to use any exchange with a sample."
+        : otherSideBestPoints.length > 0
+          ? "No exchange has data for this side in this range. Switch to the other side to view the recorded prices."
+          : "No prices were recorded for this side in this range."
+      : databaseRangeMayHaveOlderSamples
+        ? "Try All to search older database samples beyond the selected time window."
+        : fiatSamples.length > 0
+          ? "Try All or choose a wider time range."
+          : "Open the Dashboard and leave it running — it saves a sample on every 7-second refresh.";
+  const showAllHistoryAction =
+    rangeSamples.length === 0 && range !== "All" && (databaseRangeMayHaveOlderSamples || fiatSamples.length > 0);
+  const showDashboardAction = rangeSamples.length === 0 && !showAllHistoryAction && fiatSamples.length === 0;
+  const showMarketBestAction = rangeSamples.length > 0 && primary === null && marketBestPoints.length > 0;
+  const showOtherSideAction =
+    rangeSamples.length > 0 && primary === null && marketBestPoints.length === 0 && otherSideBestPoints.length > 0;
 
   return (
     <main id="top" className="app-shell">
@@ -786,16 +879,25 @@ export default function ChartPage() {
         <div className="chart-panel" ref={panelRef}>
           {primary === null ? (
             <div className="chart-empty">
-              <strong>
-                {fiatSamples.length === 0
-                  ? `No ${fiat} history recorded yet.`
-                  : "Nothing to plot for this selection."}
-              </strong>
-              <span>
-                {fiatSamples.length === 0
-                  ? "Open the Dashboard and leave it running — it saves a sample on every 7-second refresh."
-                  : emptyMessage ?? "Pick another range or series."}
-              </span>
+              <strong>{emptyTitle}</strong>
+              <span>{emptyDescription}</span>
+              {showAllHistoryAction ? (
+                <button type="button" className="chart-empty-action" onClick={() => setRange("All")}>
+                  Search all history
+                </button>
+              ) : showDashboardAction ? (
+                <a className="chart-empty-action" href="/">
+                  Open dashboard
+                </a>
+              ) : showMarketBestAction ? (
+                <button type="button" className="chart-empty-action" onClick={() => setSelectedKeys(["best"])}>
+                  Show Market best
+                </button>
+              ) : showOtherSideAction ? (
+                <button type="button" className="chart-empty-action" onClick={() => setSide(otherSide)}>
+                  Switch to {otherSide === "buy" ? "Buy" : "Sell"}
+                </button>
+              ) : null}
             </div>
           ) : (
             <>
@@ -869,6 +971,20 @@ export default function ChartPage() {
                     opacity={entry.def.key === primary.def.key ? 1 : 0.9}
                   />
                 ))}
+                {seriesData.filter((entry) => entry.drawn.length === 1).map((entry) => {
+                  const point = entry.drawn[0]!;
+                  return (
+                    <circle
+                      key={`single-${entry.def.key}`}
+                      cx={xOf(point.t)}
+                      cy={yOf(point.v)}
+                      r={entry.def.key === primary.def.key ? 5 : 4}
+                      fill={entry.def.color}
+                      stroke="#0e1420"
+                      strokeWidth="2"
+                    />
+                  );
+                })}
 
                 {/* Current price: dotted guide and a pill on the axis. */}
                 {badgeValue ? (
@@ -1004,9 +1120,8 @@ export default function ChartPage() {
           {actionNote
             ? actionNote
             : primaryStats
-              ? `σ ${formatHistoryPrice(primaryStats.stdDev, fiat)} · range ${formatFullTime(primaryStats.startTime)} → ${formatFullTime(primaryStats.endTime)} · history ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples, last ${lastSample ? formatFullTime(lastSample.t) : "—"} · source ${dbSettings ? HISTORY_DB_LABELS[dbSettings.driver] : "browser storage"}.`
-              : `History is saved ${dbSettings ? `in ${HISTORY_DB_LABELS[dbSettings.driver]} and this browser` : "in this browser only"}. ${fiatSamples.length.toLocaleString("en-US")} ${fiat} samples recorded.`}
-          {actionNote ? " Press Export JSON again to re-download." : ""}
+              ? `σ ${formatHistoryPrice(primaryStats.stdDev, fiat)} · range ${formatFullTime(primaryStats.startTime)} → ${formatFullTime(primaryStats.endTime)} · ${rangeSamples.length.toLocaleString("en-US")} ${fiat} samples in ${range} · latest ${lastSample ? formatFullTime(lastSample.t) : "—"} · source ${dbSettings ? HISTORY_DB_LABELS[dbSettings.driver] : "browser storage"}.`
+              : `History is saved ${dbSettings ? `in ${HISTORY_DB_LABELS[dbSettings.driver]} and this browser` : "in this browser only"}. ${rangeSamples.length.toLocaleString("en-US")} ${fiat} samples in ${range}.`}
           {storageNote ? ` ${storageNote}` : ""}
         </p>
 
@@ -1060,6 +1175,7 @@ export default function ChartPage() {
                       type="button"
                       className={draftDriver === driver ? "selected" : ""}
                       aria-pressed={draftDriver === driver}
+                      disabled={storageStatus.kind === "saving" || clearingHistory}
                       onClick={() => setDraftDriver(driver)}
                     >
                       {driver === "browser" ? "Browser" : HISTORY_DB_LABELS[driver]}
@@ -1077,6 +1193,7 @@ export default function ChartPage() {
                       spellCheck={false}
                       autoComplete="off"
                       maxLength={500}
+                      disabled={storageStatus.kind === "saving" || clearingHistory}
                     />
                   </label>
                 ) : null}
@@ -1086,16 +1203,16 @@ export default function ChartPage() {
                       type="button"
                       className="chart-export-button"
                       onClick={() => void saveStorage()}
-                      disabled={storageStatus.kind === "saving"}
+                      disabled={storageStatus.kind === "saving" || clearingHistory}
                     >
-                      {storageStatus.kind === "saving" ? "Testing…" : "Save & test"}
+                      {clearingHistory ? "Clearing…" : storageStatus.kind === "saving" ? "Working…" : "Save & test"}
                     </button>
                   ) : null}
                   <button
                     type="button"
                     className="chart-clear-button"
                     onClick={forgetDatabase}
-                    disabled={!dbSettings}
+                    disabled={!dbSettings || storageStatus.kind === "saving" || clearingHistory}
                   >
                     Use browser storage
                   </button>
@@ -1149,17 +1266,17 @@ export default function ChartPage() {
                     type="button"
                     className="chart-export-button"
                     onClick={exportHistory}
-                    disabled={fiatSamples.length === 0}
+                    disabled={rangeSamples.length === 0 || seriesData.every((entry) => entry.points.length === 0) || clearingHistory}
                   >
                     Export JSON
                   </button>
                   <button
                     type="button"
                     className="chart-clear-button"
-                    onClick={clearHistory}
-                    disabled={fiatSamples.length === 0}
+                    onClick={() => void clearHistory()}
+                    disabled={(!dbSettings && !hasAnyHistory) || storageStatus.kind === "saving" || clearingHistory}
                   >
-                    Clear history
+                    {clearingHistory ? "Clearing…" : "Clear history"}
                   </button>
                 </div>
               </section>
