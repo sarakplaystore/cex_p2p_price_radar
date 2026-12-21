@@ -276,6 +276,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 169, 129, .3
 .blocklist-hidden-merchants { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
 .blocklist-hidden-note .merchant-blocklist-chip { padding: 3px 3px 3px 8px; font-size: 8px; background: #fff; border-color: #efdcbe; color: #6d5527; }
 .blocklist-hidden-note .merchant-blocklist-chip button { width: 15px; height: 15px; font-size: 13px; }
+.blocked-offer-price { color: #8d6423; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .blocklist-hidden-note .merchant-blocklist-chip button:hover { background: #fdeee9; color: #c45a4b; }
 .best-pill, .rank-pill { flex: 0 0 auto; border-radius: 4px; padding: 3px 4px; font-size: 6px; font-weight: 800; letter-spacing: .05em; }
 .best-pill { color: #07815e; background: #e3f5ed; }

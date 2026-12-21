@@ -40,6 +40,8 @@ export interface SideQuote {
   hiddenByBlocklist?: number;
   /** The distinct blocklist entries behind that count, so the UI can name them and offer an unblock. */
   hiddenMerchants?: BlockedMerchant[];
+  /** Public offer details retained for blocked ads, so the UI can show their prices. */
+  hiddenOffers?: P2POffer[];
 }
 
 export interface ExchangeQuote {
@@ -460,17 +462,20 @@ export function hideBlockedOffers(quote: SideQuote, blocklist: MerchantBlocklist
   if (offers.length === quote.offers.length) return quote;
 
   const hiddenByBlocklist = (quote.hiddenByBlocklist ?? 0) + quote.offers.length - offers.length;
+  const newlyHiddenOffers = quote.offers.filter((offer) => isOfferBlocked(offer, blocklist));
+  const hiddenOffers = [...(quote.hiddenOffers ?? []), ...newlyHiddenOffers];
   const hiddenMerchants = collectHiddenMerchants(
-    [...(quote.hiddenMerchants ?? []), ...quote.offers],
+    [...(quote.hiddenMerchants ?? []), ...newlyHiddenOffers],
     blocklist,
   );
   return offers.length > 0
-    ? { ...quote, offers, hiddenByBlocklist, hiddenMerchants }
+    ? { ...quote, offers, hiddenByBlocklist, hiddenMerchants, hiddenOffers }
     : {
         status: "empty",
         offers: [],
         hiddenByBlocklist,
         hiddenMerchants,
+        hiddenOffers,
         message: `${hiddenByBlocklist} ABA ad${hiddenByBlocklist === 1 ? "" : "s"} ${hiddenByBlocklist === 1 ? "is" : "are"} hidden by your merchant blocklist.`,
       };
 }

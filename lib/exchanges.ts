@@ -684,6 +684,7 @@ export async function loadSideQuote(
   // The blocklist entries behind the hidden count, so the dashboard can name
   // them next to the count and let the viewer unblock them right there.
   const hiddenMerchants = new Map<string, BlockedMerchant>();
+  const hiddenOffers: P2POffer[] = [];
   // One compile for the whole paging loop: merchant names match loosely across
   // exchanges, and each exchange advertiser ID anchor is looked up, not scanned.
   const blocklist = compileMerchantBlocklist(blockedMerchants);
@@ -709,6 +710,7 @@ export async function loadSideQuote(
         if (!countedHiddenAds.has(offer.id)) {
           countedHiddenAds.add(offer.id);
           hiddenByBlocklist += 1;
+          hiddenOffers.push(offer);
         }
         const blocker = findBlockingMerchant(offer, blocklist.merchants);
         if (blocker) {
@@ -732,12 +734,13 @@ export async function loadSideQuote(
   }
   const namedHiddenMerchants = hiddenMerchants.size > 0 ? [...hiddenMerchants.values()] : undefined;
   return topOffers.length
-    ? { status: "live", offers: topOffers, hiddenByBlocklist, hiddenMerchants: namedHiddenMerchants }
+    ? { status: "live", offers: topOffers, hiddenByBlocklist, hiddenMerchants: namedHiddenMerchants, hiddenOffers }
     : {
         status: "empty",
         offers: [],
         hiddenByBlocklist,
         hiddenMerchants: namedHiddenMerchants,
+        hiddenOffers,
         // A side that only looks empty because of the blocklist should say so,
         // rather than implying the exchange has no ABA ads at all.
         message:
