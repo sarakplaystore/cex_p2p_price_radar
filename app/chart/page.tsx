@@ -146,7 +146,7 @@ export default function ChartPage() {
   const [side, setSide] = useState<HistorySide>("buy");
   const [range, setRange] = useState<HistoryRange>("All");
   const [logScale, setLogScale] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["best"]);
+  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["binance", "okx", "bybit", "bitget"]);
   /**
    * A manual price correction typed into the toolbar: it replaces the
    * current (last) price of the line it was typed for, in the fiat market it
