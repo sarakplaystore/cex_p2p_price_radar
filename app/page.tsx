@@ -369,12 +369,16 @@ function OfferCard({
 function BlocklistHiddenNote({
   hiddenCount,
   merchants,
+  offers,
+  fiat,
   revealed,
   onToggleReveal,
   onUnblock,
 }: {
   hiddenCount: number;
   merchants: readonly BlockedMerchant[];
+  offers: readonly P2POffer[];
+  fiat: FiatCurrency;
   revealed: boolean;
   onToggleReveal: () => void;
   onUnblock: (merchant: BlockedMerchant) => void;
@@ -402,9 +406,16 @@ function BlocklistHiddenNote({
               {merchants.map((merchant, index) => {
                 const key = blockedMerchantKey(merchant);
                 const label = blockedMerchantLabel(merchant, EXCHANGE_NAMES);
+                const blockedPrices = offers
+                  .filter((offer) => {
+                    const blocker = findBlockingMerchant(offer, merchants);
+                    return blocker ? blockedMerchantKey(blocker) === key : false;
+                  })
+                  .map((offer) => formatPrice(offer.price, fiat));
+                const priceLabel = [...new Set(blockedPrices)].join(" / ");
                 return (
                   <span className="merchant-blocklist-chip" key={key || `hidden-${index}`}>
-                    {label}
+                    {label}{priceLabel ? <b className="blocked-offer-price">{priceLabel}</b> : null}
                     <button
                       type="button"
                       title="Unblock on all exchanges, both sides, USD and KHR"
@@ -475,6 +486,8 @@ function OfferSide({
         <BlocklistHiddenNote
           hiddenCount={hiddenCount}
           merchants={hiddenMerchants}
+          offers={quote?.hiddenOffers ?? []}
+          fiat={fiat}
           revealed={hiddenRevealed}
           onToggleReveal={() => setHiddenRevealed((value) => !value)}
           onUnblock={onUnblockMerchant}
