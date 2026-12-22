@@ -31,6 +31,8 @@ import {
  */
 export interface PriceMoveAlertConfig extends TelegramConfig {
   enabled: boolean;
+  /** Optional exchange focus; defaults to all exchanges. */
+  focusExchange?: ExchangeId | "all";
   /** Minimum move since the last alert, in percent of the previous price. Default 0 (any move). */
   minMovePercent: number;
   /** Minimum move since the last alert, in fiat per USDT (e.g. 0.001 for $1.000 -> $1.001). Default 0. */
@@ -317,7 +319,7 @@ export async function notifyPriceMovements(
     minMovePercent: config.minMovePercent,
     minMoveAbsolute: config.minMoveAbsolute,
     adPosition,
-  });
+  }).filter((movement) => !config.focusExchange || config.focusExchange === "all" || movement.exchange === config.focusExchange);
 
   const cooldownMs = config.cooldownSeconds * 1000;
   const due = movements.filter((movement) => {

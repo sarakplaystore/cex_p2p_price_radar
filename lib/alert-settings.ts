@@ -29,6 +29,8 @@ const CHAT_ID_PATTERN = /^(?:-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/;
 export interface AlertSettings {
   /** Price-move alerts on or off for this browser. */
   enabled: boolean;
+  /** Exchange to watch for price changes; "all" watches every CEX. */
+  focusExchange: "all" | "binance" | "okx" | "bybit" | "bitget";
   /** Blank means "use the server's TELEGRAM_BOT_TOKEN". */
   botToken: string;
   /** Blank means "use the server's TELEGRAM_CHAT_ID". */
@@ -42,6 +44,7 @@ export interface AlertSettings {
 
 export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
   enabled: true,
+  focusExchange: "all",
   botToken: "",
   chatId: "",
   minMovePercent: 0,
@@ -119,6 +122,9 @@ export function normalizeAlertSettings(value: unknown): NormalizedAlertSettings 
   return {
     settings: {
       enabled: typeof record.enabled === "boolean" ? record.enabled : DEFAULT_ALERT_SETTINGS.enabled,
+      focusExchange: ["all", "binance", "okx", "bybit", "bitget"].includes(String(record.focusExchange))
+        ? record.focusExchange as AlertSettings["focusExchange"]
+        : DEFAULT_ALERT_SETTINGS.focusExchange,
       botToken,
       chatId,
       minMovePercent: clamp(
@@ -157,6 +163,7 @@ export function alertSettingsEqual(left: AlertSettings | null, right: AlertSetti
   if (left === null || right === null) return left === right;
   return (
     left.enabled === right.enabled &&
+    left.focusExchange === right.focusExchange &&
     left.botToken === right.botToken &&
     left.chatId === right.chatId &&
     left.minMovePercent === right.minMovePercent &&
@@ -181,6 +188,7 @@ export function applyPriceMoveAlertSettings(
   return {
     ...server,
     enabled: settings.enabled,
+    focusExchange: settings.focusExchange,
     minMovePercent: settings.minMovePercent,
     minMoveAbsolute: settings.minMoveAbsolute,
     cooldownSeconds: settings.cooldownSeconds,
