@@ -1104,6 +1104,8 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
   const [bankAsk, setBankAsk] = useState("");
   const [usdPrice, setUsdPrice] = useState("");
   const [khrPrice, setKhrPrice] = useState("");
+  const [arbBuyExchange, setArbBuyExchange] = useState("all");
+  const [arbSellExchange, setArbSellExchange] = useState("all");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -1112,13 +1114,15 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
       setApiUrl(saved.apiUrl ?? ""); setBankRate(saved.bankRate ?? "");
       setBankBid(saved.bankBid ?? ""); setBankAsk(saved.bankAsk ?? "");
       setUsdPrice(saved.usdPrice ?? ""); setKhrPrice(saved.khrPrice ?? "");
+      setArbBuyExchange(saved.arbBuyExchange ?? "all"); setArbSellExchange(saved.arbSellExchange ?? "all");
       setPollSeconds(saved.pollSeconds ?? "0"); setRandomSeconds(saved.randomSeconds ?? "0");
     } catch { /* Ignore invalid browser settings. */ }
   }, []);
-  const save = (next: Partial<{apiUrl:string; bankRate:string; bankBid:string; bankAsk:string; usdPrice:string; khrPrice:string; pollSeconds:string; randomSeconds:string}>) => {
-    const value = {apiUrl, bankRate, bankBid, bankAsk, usdPrice, khrPrice, pollSeconds, randomSeconds, ...next};
+  const save = (next: Partial<{apiUrl:string; bankRate:string; bankBid:string; bankAsk:string; usdPrice:string; khrPrice:string; pollSeconds:string; randomSeconds:string; arbBuyExchange:string; arbSellExchange:string}>) => {
+    const value = {apiUrl, bankRate, bankBid, bankAsk, usdPrice, khrPrice, pollSeconds, randomSeconds, arbBuyExchange, arbSellExchange, ...next};
     setApiUrl(value.apiUrl); setBankRate(value.bankRate); setBankBid(value.bankBid); setBankAsk(value.bankAsk); setUsdPrice(value.usdPrice); setKhrPrice(value.khrPrice);
     setPollSeconds(value.pollSeconds); setRandomSeconds(value.randomSeconds);
+    setArbBuyExchange(value.arbBuyExchange); setArbSellExchange(value.arbSellExchange);
     try { localStorage.setItem("bank-fx-settings", JSON.stringify(value)); } catch { /* storage may be disabled */ }
   };
   const loadBankRate = useCallback(async () => {
@@ -1183,8 +1187,8 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
         const [usdMarket,khrMarket] = await Promise.all([getMarket("USD"),getMarket("KHR")]);
         if (stopped) return;
         type Price = { price:number; exchange:string; merchant:string };
-        const best = (market:QuotesPayload, side:"buy"|"sell"):Price|null => {
-          const offers = market.exchanges.flatMap(row => {
+        const best = (market:QuotesPayload, side:"buy"|"sell", focus:"all"|string):Price|null => {
+          const offers = market.exchanges.filter(row => focus === "all" || row.id === focus).flatMap(row => {
             const quote = row[side];
             return quote.status === "live" ? quote.offers.filter(o => isAdmissiblePrice(o.price, o.fiat)) : [];
           });
@@ -1192,8 +1196,8 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
           const offer=offers[0];
           return offer ? {price:offer.price,exchange:offer.exchange,merchant:offer.merchantName} : null;
         };
-        const usdBuy=best(usdMarket,"buy"), usdSell=best(usdMarket,"sell");
-        const khrBuy=best(khrMarket,"buy"), khrSell=best(khrMarket,"sell");
+        const usdBuy=best(usdMarket,"buy",arbBuyExchange), usdSell=best(usdMarket,"sell",arbSellExchange);
+        const khrBuy=best(khrMarket,"buy",arbBuyExchange), khrSell=best(khrMarket,"sell",arbSellExchange);
         const candidates = [
           usdBuy&&khrSell ? {direction:"usd-to-khr",percent:(khrSell.price/usdBuy.price/ask-1)*100,buy:usdBuy,sell:khrSell} : null,
           khrBuy&&usdSell ? {direction:"khr-to-usd",percent:(bid*usdSell.price/khrBuy.price-1)*100,buy:khrBuy,sell:usdSell} : null,
@@ -1216,7 +1220,7 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
     };
     void checkMarkets();
     return () => { stopped=true; if(timer) window.clearTimeout(timer); };
-  }, [bid,ask,alertSettings,serverTelegramConfigured]);
+  }, [bid,ask,alertSettings,serverTelegramConfigured,arbBuyExchange,arbSellExchange]);
   return <section className="bank-arb-panel" aria-label="Bank FX and cross-market arbitrage">
     <div className="section-heading"><div><span className="section-kicker">BANK FX BRIDGE</span><h2>USD ↔ KHR arbitrage</h2></div><span className="updated-time">Before fees and transfer costs</span></div>
     <p className="bank-arb-intro">Live monitor checks USD and KHR USDT buy/sell ads across all CEXs every 30 seconds and alerts Telegram when the bank-adjusted gap clears your arbitrage threshold. The manual price fields below are for the on-screen calculator. API keys should not be placed in a public URL.</p>
@@ -1225,6 +1229,8 @@ function BankArbitragePanel({ alertSettings, serverTelegramConfigured }: { alert
       <button type="button" onClick={()=>void loadBankRate()} disabled={busy||!apiUrl}>{busy?"Fetching…":"Fetch and save"}</button>
       <label>Auto-fetch every · seconds<input type="number" min="0" step="1" inputMode="numeric" value={pollSeconds} onChange={e=>save({pollSeconds:e.target.value})} placeholder="0 = off" /></label>
       <label>Random extra delay · seconds<input type="number" min="0" step="1" inputMode="numeric" value={randomSeconds} onChange={e=>save({randomSeconds:e.target.value})} placeholder="0 = none" /></label>
+      <label>Buy USDT on CEX<select value={arbBuyExchange} onChange={e=>save({arbBuyExchange:e.target.value})}><option value="all">Any exchange</option>{EXCHANGES.map(exchange=><option key={exchange.id} value={exchange.id}>{exchange.name}</option>)}</select></label>
+      <label>Sell USDT on CEX<select value={arbSellExchange} onChange={e=>save({arbSellExchange:e.target.value})}><option value="all">Any exchange</option>{EXCHANGES.map(exchange=><option key={exchange.id} value={exchange.id}>{exchange.name}</option>)}</select></label>
       <label>USDT price · USD market<input inputMode="decimal" value={usdPrice} onChange={e=>save({usdPrice:e.target.value})} placeholder="USD per USDT" /></label>
       <label>USDT price · KHR market<input inputMode="decimal" value={khrPrice} onChange={e=>save({khrPrice:e.target.value})} placeholder="KHR per USDT" /></label>
     </div>
