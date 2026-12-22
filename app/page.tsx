@@ -89,6 +89,7 @@ function defaultBlocklistSettings(): MerchantBlocklistSettings {
 /** Text inputs for every field, so a half-typed number never becomes NaN. */
 interface AlertDraft {
   enabled: boolean;
+  focusExchange: AlertSettings["focusExchange"];
   botToken: string;
   chatId: string;
   minMovePercent: string;
@@ -105,6 +106,7 @@ type AlertStatus = {
 function settingsToDraft(settings: AlertSettings): AlertDraft {
   return {
     enabled: settings.enabled,
+    focusExchange: settings.focusExchange,
     botToken: settings.botToken,
     chatId: settings.chatId,
     minMovePercent: String(settings.minMovePercent),
@@ -117,6 +119,7 @@ function settingsToDraft(settings: AlertSettings): AlertDraft {
 function draftToRaw(draft: AlertDraft): Record<string, unknown> {
   return {
     enabled: draft.enabled,
+    focusExchange: draft.focusExchange,
     botToken: draft.botToken,
     chatId: draft.chatId,
     minMovePercent: draft.minMovePercent,
@@ -833,6 +836,18 @@ function AlertSettingsPanel({
       ) : null}
 
       <div className="alert-settings-grid alert-settings-numbers">
+        <div className="alert-field">
+          <label htmlFor="alert-focus-exchange">CEX to watch</label>
+          <select
+            id="alert-focus-exchange"
+            value={draft.focusExchange}
+            onChange={(event) => update({ focusExchange: event.target.value as AlertSettings["focusExchange"] })}
+          >
+            <option value="all">All exchanges</option>
+            {EXCHANGES.map((exchange) => <option key={exchange.id} value={exchange.id}>{exchange.name}</option>)}
+          </select>
+          <span className="alert-field-hint">Only price changes on this exchange trigger alerts.</span>
+        </div>
         <div className="alert-field">
           <label htmlFor="alert-min-percent">Minimum move %</label>
           <input
