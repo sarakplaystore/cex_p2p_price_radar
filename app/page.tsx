@@ -239,6 +239,25 @@ function getExchangeName(id: ExchangeId): string {
   return EXCHANGES.find((exchange) => exchange.id === id)?.name ?? id;
 }
 
+/** Link to the merchant's public P2P advertiser page; retain a market fallback if its ID is absent. */
+function getOfferAdUrl(offer: P2POffer): string {
+  const advertiser = offer.merchantId ? encodeURIComponent(offer.merchantId) : "";
+  const tradeType = offer.side === "buy" ? "SELL" : "BUY";
+  const market = `${offer.fiat.toLowerCase()}?asset=USDT&fiat=${offer.fiat}&tradeType=${tradeType}`;
+  switch (offer.exchange) {
+    case "binance":
+      return advertiser
+        ? `https://p2p.binance.com/en/advertiserDetail?advertiserNo=${advertiser}&tradeType=${tradeType}`
+        : `https://p2p.binance.com/en/trade/${offer.side === "buy" ? "sell" : "buy"}/USDT?fiat=${offer.fiat}`;
+    case "okx":
+      return `https://www.okx.com/p2p-markets/${offer.fiat.toLowerCase()}/buy-usdt${advertiser ? `?merchantId=${advertiser}` : ""}`;
+    case "bybit":
+      return `https://www.bybit.com/fiat/trade/otc/${offer.side === "buy" ? "buy" : "sell"}/USDT/${offer.fiat}${advertiser ? `?userId=${advertiser}` : ""}`;
+    case "bitget":
+      return `https://www.bitget.com/p2p-trade/${market}${advertiser ? `&merchantId=${advertiser}` : ""}`;
+  }
+}
+
 function getUpdatedTime(value: string | null | undefined): string {
   if (!value) return "Waiting for first refresh";
   const date = new Date(value);
@@ -319,9 +338,25 @@ function OfferCard({
   const blocked = isOfferBlocked(offer, blocklist);
   const canBlock = blocked || (!blocklistFull && blockedMerchantFromOffer(offer) !== null);
   const label = offer.merchantName || `${getExchangeName(offer.exchange)} advertiser`;
+  const adUrl = getOfferAdUrl(offer);
 
   return (
-    <article className={`offer-card ${index === 0 ? "is-best" : ""}`}>
+    <article
+      className={`offer-card offer-card-link ${index === 0 ? "is-best" : ""}`}
+      role="link"
+      tabIndex={0}
+      aria-label={`Open ${label}'s ${side} USDT ad on ${getExchangeName(offer.exchange)} in a new tab`}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button")) return;
+        window.open(adUrl, "_blank", "noopener,noreferrer");
+      }}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          window.open(adUrl, "_blank", "noopener,noreferrer");
+        }
+      }}
+    >
       <div className="offer-card-top">
         <div className="merchant-title" title={offer.merchantName}>
           <span className="merchant-avatar">{offer.merchantName.slice(0, 1).toUpperCase()}</span>
