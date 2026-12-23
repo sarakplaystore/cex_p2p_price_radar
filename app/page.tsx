@@ -239,16 +239,15 @@ function getExchangeName(id: ExchangeId): string {
   return EXCHANGES.find((exchange) => exchange.id === id)?.name ?? id;
 }
 
-/** Link to the merchant's public P2P advertiser page; retain a market fallback if its ID is absent. */
+/** Link to the exchange's P2P page for an offer, targeting the merchant where the exchange supports it. */
 function getOfferAdUrl(offer: P2POffer): string {
   const advertiser = offer.merchantId ? encodeURIComponent(offer.merchantId) : "";
   const tradeType = offer.side === "buy" ? "SELL" : "BUY";
   const market = `${offer.fiat.toLowerCase()}?asset=USDT&fiat=${offer.fiat}&tradeType=${tradeType}`;
   switch (offer.exchange) {
     case "binance":
-      return advertiser
-        ? `https://p2p.binance.com/en/advertiserDetail?advertiserNo=${advertiser}&tradeType=${tradeType}`
-        : `https://p2p.binance.com/en/trade/${offer.side === "buy" ? "sell" : "buy"}/USDT?fiat=${offer.fiat}`;
+      // Binance always opens the ABA-filtered USDT market, not the advertiser page.
+      return `https://p2p.binance.com/trade/ABA/USDT?fiat=${offer.fiat}`;
     case "okx":
       return `https://www.okx.com/p2p-markets/${offer.fiat.toLowerCase()}/buy-usdt${advertiser ? `?merchantId=${advertiser}` : ""}`;
     case "bybit":
