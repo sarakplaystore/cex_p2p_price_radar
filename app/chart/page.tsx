@@ -10,8 +10,10 @@ import {
   HISTORY_RANGES,
   HISTORY_STORAGE_KEY,
   HISTORY_VERSION,
+  activePriceOverride,
   appendHistoryDb,
   buildHistoryExport,
+  canConfirmPriceOverride,
   clearHistoryDb,
   clearStoredHistory,
   computeStats,
@@ -23,6 +25,7 @@ import {
   loadHistoryAdPosition,
   loadHistoryDbSettings,
   normalizeHistoryDbSettings,
+  parsePriceOverride,
   rangeStart,
   readHistoryDb,
   saveHistoryAdPosition,
@@ -344,13 +347,7 @@ export default function ChartPage() {
   );
   // The override only counts while it names the current fiat and parses to a
   // usable price; otherwise the input just shows what was typed, with no effect.
-  const activeOverride = useMemo(() => {
-    if (!priceOverride || priceOverride.fiat !== fiat) return null;
-    const raw = priceOverride.raw.trim();
-    const value = Number(raw);
-    if (!raw || !Number.isFinite(value) || value <= 0) return null;
-    return { key: priceOverride.key, value };
-  }, [priceOverride, fiat]);
+  const activeOverride = useMemo(() => activePriceOverride(priceOverride, fiat), [priceOverride, fiat]);
   const seriesData = useMemo<SeriesData[]>(() => {
     const entries = activeDefs.map((def) => {
       const points = seriesPoints(rangeSamples, side, def.key);
@@ -371,6 +368,13 @@ export default function ChartPage() {
   }, [activeDefs, rangeSamples, side, activeOverride]);
 
   const primary = seriesData.find((entry) => entry.drawn.length > 0) ?? null;
+  const primaryKey = primary?.def.key ?? null;
+  // Strict confirm: a pending change is only valid for the exact line, side,
+  // and fiat it was opened for. Changing any of them cancels the prompt, so a
+  // stale Confirm can never retarget a different line.
+  useEffect(() => {
+    setOverridePending(null);
+  }, [fiat, side, primaryKey]);
   const otherSide: HistorySide = side === "buy" ? "sell" : "buy";
   /** Exchange lines (selected or not) that do have data for the current side. */
   const availableKeys = useMemo(
@@ -703,9 +707,7 @@ export default function ChartPage() {
   // Strict confirm rule: the draft in the box never reaches the chart by
   // itself — only Apply/Enter promotes it to `priceOverride`, and a stale or
   // unusable draft simply cannot be confirmed.
-  const draftRaw = overrideDraft.trim();
-  const draftValue = Number(draftRaw);
-  const canApplyOverride = primary !== null && draftRaw !== "" && Number.isFinite(draftValue) && draftValue > 0;
+  const canApplyOverride = primary !== null && parsePriceOverride(overrideDraft) !== null;
   // The button lights up only while a confirmed override targets the current
   // line and fiat (an override for another market reads as inactive).
   const overrideActive = activeOverride !== null && primary !== null && activeOverride.key === primary.def.key;
@@ -733,7 +735,9 @@ export default function ChartPage() {
     setOverridePending({ key: primary.def.key, fiat, raw: overrideDraft });
   };
   const confirmOverride = () => {
-    if (overridePending === null) return;
+    // Strict confirm: only the exact line/fiat the prompt was opened for, and
+    // only while the value still parses. Anything else is a no-op.
+    if (!canConfirmPriceOverride(overridePending, primary === null ? null : { key: primary.def.key, fiat })) return;
     setPriceOverride(overridePending);
     setOverridePending(null);
   };
@@ -938,12 +942,19 @@ export default function ChartPage() {
                     }}
                   >
                     {overridePending !== null ? (
-                      <div className="chart-override-confirm" role="status">
+                      <div className="chart-override-confirm" role="status" aria-live="polite">
                         <p>
                           This will override the price on <b>{pendingLabel}</b> to{" "}
-                          <b>{overridePending.raw.trim()}</b> — confirm or cancel?
+                          <b>{overridePending.raw.trim()}</b> — confirm or cancel? Nothing changes until you press
+                          Confirm.
                         </p>
-                        <button type="button" className="chart-override-apply" autoFocus onClick={confirmOverride}>
+                        <button
+                          type="button"
+                          className="chart-override-apply"
+                          autoFocus
+                          disabled={!canConfirmPriceOverride(overridePending, primary === null ? null : { key: primary.def.key, fiat })}
+                          onClick={confirmOverride}
+                        >
                           Confirm
                         </button>
                         <button type="button" className="chart-override-cancel" onClick={cancelOverride}>
@@ -960,6 +971,7 @@ export default function ChartPage() {
                           autoFocus
                           aria-label="Override current price"
                           value={overrideDraft}
+                          maxLength={24}
                           placeholder="e.g. 1.0050"
                           onChange={(event) => setOverrideDraft(event.target.value)}
                           onKeyDown={(event) => {

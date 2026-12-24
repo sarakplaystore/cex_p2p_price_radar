@@ -479,6 +479,57 @@ export function withLastPointOverride(points: readonly HistoryPoint[], value: nu
 }
 
 /**
+ * Strict parser for the chart's manual price override. Only a plain positive
+ * decimal is accepted — no sign, commas, exponents, hex, or words — so a
+ * typed draft can never smuggle an unusable value into the confirm step.
+ * Returns the numeric value, or null when the draft cannot be applied.
+ */
+export function parsePriceOverride(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.trim();
+  if (text === "" || text.length > 24) return null;
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** A pending override the user has typed but not yet confirmed. */
+export interface PriceOverrideRequest<Key extends string = string> {
+  key: Key;
+  fiat: FiatCurrency;
+  raw: string;
+}
+
+/**
+ * The override that is actually in force for the current fiat market: the
+ * confirmed value when it names this fiat and parses strictly, otherwise
+ * nothing. A draft that was never confirmed never reaches this point.
+ */
+export function activePriceOverride<Key extends string>(
+  override: PriceOverrideRequest<Key> | null,
+  fiat: FiatCurrency,
+): { key: Key; value: number } | null {
+  if (override === null || override.fiat !== fiat) return null;
+  const value = parsePriceOverride(override.raw);
+  return value === null ? null : { key: override.key, value };
+}
+
+/**
+ * Strict confirm rule: a pending change may be confirmed only while it still
+ * names the line and fiat the user is looking at and its value still parses.
+ * Switching the line, side, or fiat market — or editing the value into an
+ * unusable one — makes the pending prompt unconfirmable.
+ */
+export function canConfirmPriceOverride<Key extends string>(
+  pending: PriceOverrideRequest<Key> | null,
+  current: { key: Key; fiat: FiatCurrency } | null,
+): boolean {
+  if (pending === null || current === null) return false;
+  if (pending.key !== current.key || pending.fiat !== current.fiat) return false;
+  return parsePriceOverride(pending.raw) !== null;
+}
+
+/**
  * Reduce a line to at most `maxPoints` rows for rendering without smoothing
  * away brief price spikes. Each interior time bucket keeps its minimum and
  * maximum in chronological order; the first and latest points stay exact.
