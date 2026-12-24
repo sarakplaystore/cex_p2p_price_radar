@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { DEFAULT_AD_POSITION, MAX_AD_POSITION, type FiatCurrency } from "@/lib/p2p";
+import { DEFAULT_AD_POSITION, EXCHANGES, MAX_AD_POSITION, type ExchangeId, type FiatCurrency } from "@/lib/p2p";
 import {
   HISTORY_AD_POSITION_PREF,
   HISTORY_DB_LABELS,
@@ -36,19 +36,25 @@ import {
   type HistoryDbSettings,
   type HistoryPoint,
   type HistoryRange,
-  type HistorySeriesKey,
   type HistorySide,
   type HistoryStore,
 } from "@/lib/history";
 
-/** Chart palette: the market-best line in CoinMarketCap green, exchanges in their own colours. */
-const SERIES_DEFS: readonly { key: HistorySeriesKey; label: string; color: string }[] = [
-  { key: "best", label: "Market best", color: "#1fd18a" },
-  { key: "binance", label: "Binance", color: "#f0b90b" },
-  { key: "okx", label: "OKX", color: "#b9c6dd" },
-  { key: "bybit", label: "Bybit", color: "#ff8b2b" },
-  { key: "bitget", label: "Bitget", color: "#19c6b3" },
-];
+/**
+ * The chart always plots one line per exchange. There is no composite
+ * "Market best" line, so every visible line is one exchange's own price.
+ */
+type ChartSeriesKey = ExchangeId;
+const EXCHANGE_COLORS: Record<ChartSeriesKey, string> = {
+  binance: "#f0b90b",
+  okx: "#b9c6dd",
+  bybit: "#ff8b2b",
+  bitget: "#19c6b3",
+};
+const SERIES_DEFS: readonly { key: ChartSeriesKey; label: string; color: string }[] = EXCHANGES.map(
+  (exchange) => ({ key: exchange.id, label: exchange.name, color: EXCHANGE_COLORS[exchange.id] }),
+);
+const DEFAULT_SELECTED_KEYS: ChartSeriesKey[] = SERIES_DEFS.map((def) => def.key);
 
 /** 1st, 2nd, 3rd, 4th… for the caption's wording of the tracked position. */
 function ordinal(position: number): string {
@@ -79,10 +85,9 @@ const SIDES: readonly { key: HistorySide; label: string; hint: (position: number
   },
 ];
 
-/** Legend, tooltip, and export label; the cross-exchange line names the tracked ad. */
-function seriesLabel(def: (typeof SERIES_DEFS)[number], position: number): string {
-  if (def.key !== "best") return def.label;
-  return position === 1 ? "Market best" : `Market best · ad #${position}`;
+/** Legend, tooltip, and export label. */
+function seriesLabel(def: (typeof SERIES_DEFS)[number]): string {
+  return def.label;
 }
 
 const EMPTY_STORE: HistoryStore = { version: HISTORY_VERSION, samples: [] };
@@ -146,14 +151,14 @@ export default function ChartPage() {
   const [side, setSide] = useState<HistorySide>("buy");
   const [range, setRange] = useState<HistoryRange>("All");
   const [logScale, setLogScale] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<HistorySeriesKey[]>(["binance", "okx", "bybit", "bitget"]);
+  const [selectedKeys, setSelectedKeys] = useState<ChartSeriesKey[]>(DEFAULT_SELECTED_KEYS);
   /**
    * A manual price correction typed into the toolbar: it replaces the
    * current (last) price of the line it was typed for, in the fiat market it
    * was typed for, and only while that line is the selected primary one.
    * Recorded history underneath is never touched.
    */
-  const [priceOverride, setPriceOverride] = useState<{ key: HistorySeriesKey; fiat: FiatCurrency; raw: string } | null>(
+  const [priceOverride, setPriceOverride] = useState<{ key: ChartSeriesKey; fiat: FiatCurrency; raw: string } | null>(
     null,
   );
   /** Toolbar popover visibility for the override control (a Log-style button). */
@@ -164,13 +169,14 @@ export default function ChartPage() {
    * A confirmed Apply/Enter parks the change here as a prompt naming the
    * exchange; only Confirm promotes it to `priceOverride` (Cancel aborts).
    */
-  const [overridePending, setOverridePending] = useState<{ key: HistorySeriesKey; fiat: FiatCurrency; raw: string } | null>(
+  const [overridePending, setOverridePending] = useState<{ key: ChartSeriesKey; fiat: FiatCurrency; raw: string } | null>(
     null,
   );
   const [store, setStore] = useState<HistoryStore>(EMPTY_STORE);
   const [tick, setTick] = useState(() => Date.now());
   const [svgWidth, setSvgWidth] = useState(960);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [hoverY, setHoverY] = useState<number | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [dbSettings, setDbSettings] = useState<HistoryDbSettings | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -365,16 +371,38 @@ export default function ChartPage() {
   }, [activeDefs, rangeSamples, side, activeOverride]);
 
   const primary = seriesData.find((entry) => entry.drawn.length > 0) ?? null;
-  const marketBestPoints = useMemo(() => seriesPoints(rangeSamples, side, "best"), [rangeSamples, side]);
   const otherSide: HistorySide = side === "buy" ? "sell" : "buy";
-  const otherSideBestPoints = useMemo(
-    () => seriesPoints(rangeSamples, otherSide, "best"),
+  /** Exchange lines (selected or not) that do have data for the current side. */
+  const availableKeys = useMemo(
+    () =>
+      SERIES_DEFS.filter((def) => !selectedKeys.includes(def.key) && seriesPoints(rangeSamples, side, def.key).length > 0).map(
+        (def) => def.key,
+      ),
+    [selectedKeys, rangeSamples, side],
+  );
+  /** Exchange lines with data on the other side — offered when this side is empty. */
+  const otherSideHasData = useMemo(
+    () => SERIES_DEFS.some((def) => seriesPoints(rangeSamples, otherSide, def.key).length > 0),
     [rangeSamples, otherSide],
   );
 
   // ---- Geometry -----------------------------------------------------------
-  const height = svgWidth < 720 ? 320 : 430;
-  const margin = { top: 20, right: svgWidth < 720 ? 54 : 74, bottom: 30, left: 18 };
+  // Three layouts: phone (compact axis, taller plot for thumb use), tablet,
+  // and desktop (roomier plot, more ticks).
+  const compact = svgWidth < 520;
+  const medium = svgWidth >= 520 && svgWidth < 900;
+  const height = compact ? 300 : medium ? 360 : 440;
+  const axisFontSize = compact ? 10 : 11;
+  // The right margin has to fit the price axis label and the current-price
+  // pill beside it; KHR labels ("4,105") are wider than USD ones ("1.004").
+  const axisRoom = fiat === "KHR" ? 10 : 0;
+  const margin = {
+    // Top room leaves a clear strip for the unit caption above the first gridline.
+    top: 34,
+    right: (compact ? 62 : medium ? 72 : 84) + axisRoom,
+    bottom: 28,
+    left: compact ? 12 : 18,
+  };
   const plotWidth = Math.max(60, svgWidth - margin.left - margin.right);
   const plotHeight = Math.max(60, height - margin.top - margin.bottom);
 
@@ -403,12 +431,23 @@ export default function ChartPage() {
     }
     if (!Number.isFinite(low)) return { low: 0, high: 1 };
     if (low === high) {
-      const pad = Math.max(Math.abs(low) * 0.005, 1e-6);
-      return { low: low - pad, high: high + pad };
+      // A flat line still sits inside a readable band instead of on an edge.
+      const pad = Math.max(Math.abs(low) * 0.002, fiat === "USD" ? 0.002 : 2);
+      return { low: Math.max(0, low - pad), high: low + pad };
     }
-    const pad = (high - low) * 0.08;
-    return { low: Math.max(0, low - pad), high: high + pad };
-  }, [seriesData]);
+    const span = high - low;
+    // Prices cluster tightly (cents on USD, tens on KHR); a little extra head
+    // room keeps the top line and the price pill off the panel edge.
+    const pad = span * 0.12;
+    // Keep the band at least as tall as one axis step, so a 0.002 USD spread
+    // still gets a few readable gridlines instead of a single empty frame.
+    const minBand = Math.max(Math.abs(high) * 0.004, fiat === "USD" ? 0.004 : 4);
+    const bandLow = Math.max(0, low - pad);
+    const bandHigh = high + pad * 1.25;
+    if (bandHigh - bandLow >= minBand) return { low: bandLow, high: bandHigh };
+    const middle = (low + high) / 2;
+    return { low: Math.max(0, middle - minBand / 2), high: middle + minBand / 2 };
+  }, [seriesData, fiat]);
 
   const xOf = useCallback(
     (time: number) => margin.left + ((time - xDomain.start) / Math.max(1, xDomain.end - xDomain.start)) * plotWidth,
@@ -426,7 +465,9 @@ export default function ChartPage() {
   );
 
   const yTicks = useMemo(() => {
-    const count = 5;
+    // Ticks are rounded to short decimals so neighbours never print the same
+    // label twice (the USD axis used to show "1.002" above "1.002").
+    const count = compact ? 4 : medium ? 5 : 6;
     const ticks: number[] = [];
     if (useLog) {
       const logLow = Math.log10(Math.max(yDomain.low, 1e-9));
@@ -435,20 +476,50 @@ export default function ChartPage() {
         ticks.push(10 ** (logLow + ((logHigh - logLow) * index) / (count - 1)));
       }
     } else {
-      for (let index = 0; index < count; index += 1) {
-        ticks.push(yDomain.low + ((yDomain.high - yDomain.low) * index) / (count - 1));
+      const rawStep = (yDomain.high - yDomain.low) / (count - 1);
+      const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+      const normalized = rawStep / magnitude;
+      // Pick the 1/2/2.5/5/10 step closest to the ideal one, so the axis gets
+      // roughly `count` gridlines instead of dropping down to two or three.
+      const candidates = [1, 2, 2.5, 5, 10].map((step) => step * magnitude);
+      const nice = candidates.reduce((best, step) =>
+        Math.abs(step - rawStep) < Math.abs(best - rawStep) ? step : best,
+      );
+      let value = Math.ceil(yDomain.low / nice) * nice;
+      for (let guard = 0; value <= yDomain.high + nice * 1e-6 && guard < 20; guard += 1) {
+        ticks.push(value);
+        value += nice;
       }
     }
-    return ticks;
-  }, [useLog, yDomain]);
+    // Drop any tick whose formatted label repeats the previous one.
+    const seen = new Set<string>();
+    return ticks.filter((value) => {
+      const label = formatAxisPrice(value, fiat);
+      if (seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    });
+  }, [useLog, yDomain, fiat, compact, medium]);
 
   const xTicks = useMemo(() => {
-    const count = svgWidth < 720 ? 4 : 6;
+    const count = compact ? 4 : medium ? 5 : 7;
     const span = Math.max(1, xDomain.end - xDomain.start);
-    return Array.from({ length: count }, (_, index) => xDomain.start + (span * index) / (count - 1));
-  }, [xDomain, svgWidth]);
+    const candidates = Array.from({ length: count }, (_, index) => xDomain.start + (span * index) / (count - 1));
+    // Two ticks that print the same label ("Dec 23 … Dec 23") read as a
+    // rendering bug; drop the later duplicate and keep the first.
+    const seen = new Set<string>();
+    return candidates.filter((time) => {
+      const label = formatTickTime(time, span);
+      if (seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    });
+  }, [xDomain, compact, medium]);
 
-  // ---- Hover --------------------------------------------------------------
+  // ---- Hover / scrub ------------------------------------------------------
+  // The crosshair follows the pointer's time; the tooltip lists every visible
+  // exchange at that moment, the one nearest the pointer's height first, so a
+  // tap or hover close to a line reads that line's price.
   const hover = useMemo(() => {
     if (hoverTime === null || !primary) return null;
     const anchor = nearestPoint(primary.drawn, hoverTime);
@@ -456,21 +527,53 @@ export default function ChartPage() {
     const rows = seriesData
       .map((entry) => ({ entry, point: nearestPoint(entry.drawn, anchor.t) }))
       .filter((row): row is { entry: SeriesData; point: HistoryPoint } => row.point !== null);
+    if (hoverY !== null) {
+      rows.sort(
+        (a, b) =>
+          Math.abs(yOf(a.point.v) - hoverY) - Math.abs(yOf(b.point.v) - hoverY),
+      );
+    }
     return { anchor, rows };
-  }, [hoverTime, primary, seriesData]);
+  }, [hoverTime, hoverY, primary, seriesData, yOf]);
 
+  const hoverX = hover ? xOf(hover.anchor.t) : 0;
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<SVGRectElement>) => {
       const rect = event.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const ratio = (event.clientX - rect.left) / rect.width;
-      setHoverTime(xDomain.start + ratio * (xDomain.end - xDomain.start));
+      if (rect.width <= 0 || rect.height <= 0) return;
+      // The SVG is drawn at its own pixel size, but stay correct even when a
+      // zoom or transform scales it.
+      const scaleX = plotWidth / rect.width;
+      const scaleY = plotHeight / rect.height;
+      const x = (event.clientX - rect.left) * scaleX;
+      const y = (event.clientY - rect.top) * scaleY;
+      setHoverTime(xDomain.start + (x / plotWidth) * (xDomain.end - xDomain.start));
+      setHoverY(margin.top + Math.min(plotHeight, Math.max(0, y)));
     },
-    [xDomain],
+    [xDomain, plotWidth, plotHeight, margin.top],
   );
 
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<SVGRectElement>) => {
+      // Touch: capture the pointer so a finger can scrub along the chart
+      // without the page scrolling away underneath it.
+      if (event.pointerType !== "mouse") event.currentTarget.setPointerCapture(event.pointerId);
+      onPointerMove(event);
+    },
+    [onPointerMove],
+  );
+  const onPointerEnd = useCallback((event: ReactPointerEvent<SVGRectElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (event.pointerType !== "mouse") {
+      setHoverTime(null);
+      setHoverY(null);
+    }
+  }, []);
+
   // ---- Actions ------------------------------------------------------------
-  const toggleSeries = useCallback((key: HistorySeriesKey) => {
+  const toggleSeries = useCallback((key: ChartSeriesKey) => {
     setSelectedKeys((current) => {
       if (current.includes(key)) {
         return current.length > 1 ? current.filter((entry) => entry !== key) : current;
@@ -487,7 +590,7 @@ export default function ChartPage() {
       series: seriesData.map((entry) => ({
         key: entry.def.key,
         side,
-        label: seriesLabel(entry.def, adPosition),
+        label: seriesLabel(entry.def),
         stats: entry.stats,
         points: entry.points,
       })),
@@ -610,7 +713,7 @@ export default function ChartPage() {
   // Apply time, so switching lines mid-prompt cannot retarget it).
   const pendingDef =
     overridePending === null ? null : (SERIES_DEFS.find((def) => def.key === overridePending.key) ?? null);
-  const pendingLabel = pendingDef === null ? "" : seriesLabel(pendingDef, adPosition);
+  const pendingLabel = pendingDef === null ? "" : seriesLabel(pendingDef);
   const toggleOverride = () => {
     if (!overrideOpen && primary !== null) {
       // Seed the box: the confirmed value for this line+fiat, otherwise empty.
@@ -657,9 +760,9 @@ export default function ChartPage() {
           : `No ${fiat} history recorded yet.`;
   const emptyDescription =
     rangeSamples.length > 0
-      ? marketBestPoints.length > 0
-        ? "The selected exchange line has no data for this side. Show Market best to use any exchange with a sample."
-        : otherSideBestPoints.length > 0
+      ? availableKeys.length > 0
+        ? "The selected exchange lines have no data for this side. Show the exchanges below that do have a sample."
+        : otherSideHasData
           ? "No exchange has data for this side in this range. Switch to the other side to view the recorded prices."
           : "No prices were recorded for this side in this range."
       : databaseRangeMayHaveOlderSamples
@@ -670,9 +773,36 @@ export default function ChartPage() {
   const showAllHistoryAction =
     rangeSamples.length === 0 && range !== "All" && (databaseRangeMayHaveOlderSamples || fiatSamples.length > 0);
   const showDashboardAction = rangeSamples.length === 0 && !showAllHistoryAction && fiatSamples.length === 0;
-  const showMarketBestAction = rangeSamples.length > 0 && primary === null && marketBestPoints.length > 0;
+  const showAvailableExchangesAction = rangeSamples.length > 0 && primary === null && availableKeys.length > 0;
   const showOtherSideAction =
-    rangeSamples.length > 0 && primary === null && marketBestPoints.length === 0 && otherSideBestPoints.length > 0;
+    rangeSamples.length > 0 && primary === null && availableKeys.length === 0 && otherSideHasData;
+
+  // Price axis pill: wide enough for the longest price label, and clamped so it
+  // never overhangs the plot when the last price sits at the top or bottom.
+  const badgeLabel = badgeValue ? formatAxisPrice(badgeValue.v, fiat) : "";
+  // Estimated text width for the pill, capped so it always stays inside the panel.
+  const badgeWidth = Math.min(
+    Math.max(44, badgeLabel.length * axisFontSize * 0.66 + 14),
+    Math.max(40, margin.right - 6),
+  );
+  const badgeHeight = compact ? 19 : 21;
+  const badgeY = badgeValue
+    ? Math.min(Math.max(yOf(badgeValue.v), margin.top + badgeHeight / 2), margin.top + plotHeight - badgeHeight / 2)
+    : 0;
+  const badgeCoversTick = (value: number) =>
+    badgeValue !== null && Math.abs(yOf(value) - badgeY) < badgeHeight;
+
+  // Tooltip sits beside the crosshair on whichever side has more room, and on
+  // narrow screens docks to the top so it never hides the lines being read.
+  const tooltipWidth = Math.min(compact ? 200 : 216, Math.max(120, svgWidth - 16));
+  const tooltipLeft = (() => {
+    if (!hover) return 8;
+    const right = hoverX + 14;
+    if (right + tooltipWidth <= svgWidth - 8) return right;
+    return Math.max(8, hoverX - 14 - tooltipWidth);
+  })();
+  // Sit just under the caption row so the unit label stays readable.
+  const tooltipTop = compact ? 34 : 30;
 
   return (
     <main id="top" className="app-shell">
@@ -739,139 +869,155 @@ export default function ChartPage() {
 
 
         <div className="chart-toolbar">
-          <div className="chart-segment" role="group" aria-label="Choose side">
-            {SIDES.map((entry) => (
-              <button
-                key={entry.key}
-                type="button"
-                className={side === entry.key ? "selected" : ""}
-                aria-pressed={side === entry.key}
-                onClick={() => setSide(entry.key)}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="chart-series-chips" role="group" aria-label="Choose lines">
-            {SERIES_DEFS.map((def) => {
-              const active = selectedKeys.includes(def.key);
-              return (
+          <div className="chart-toolbar-main">
+            <div className="chart-segment" role="group" aria-label="Choose side">
+              {SIDES.map((entry) => (
                 <button
-                  key={def.key}
+                  key={entry.key}
                   type="button"
-                  className={`chart-chip${active ? " on" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => toggleSeries(def.key)}
+                  className={side === entry.key ? "selected" : ""}
+                  aria-pressed={side === entry.key}
+                  onClick={() => setSide(entry.key)}
                 >
-                  <span className="chart-chip-dot" style={{ background: def.color }} />
-                  {seriesLabel(def, adPosition)}
+                  {entry.label}
                 </button>
-              );
-            })}
-          </div>
+              ))}
+            </div>
 
-          <div className="chart-range" role="group" aria-label="Time range">
-            {HISTORY_RANGES.map((entry) => (
+            <div className="chart-range" role="group" aria-label="Time range">
+              {HISTORY_RANGES.map((entry) => (
+                <button
+                  key={entry}
+                  type="button"
+                  className={range === entry ? "selected" : ""}
+                  aria-pressed={range === entry}
+                  onClick={() => setRange(entry)}
+                >
+                  {entry}
+                </button>
+              ))}
+            </div>
+
+            <div className="chart-toolbar-tools">
               <button
-                key={entry}
                 type="button"
-                className={range === entry ? "selected" : ""}
-                aria-pressed={range === entry}
-                onClick={() => setRange(entry)}
+                className={`chart-log-toggle${logScale ? " on" : ""}`}
+                aria-pressed={logScale}
+                title="Logarithmic price axis"
+                onClick={() => setLogScale((value) => !value)}
               >
-                {entry}
+                Log
               </button>
-            ))}
+
+              <div className="chart-override-wrap">
+                <button
+                  type="button"
+                  className={`chart-override-btn${overrideActive ? " on" : ""}`}
+                  aria-expanded={overrideOpen}
+                  aria-controls="chart-price-override-pop"
+                  disabled={primary === null}
+                  title={
+                    primary
+                      ? `Adjust the ${seriesLabel(primary.def)} line's current price — Apply shows a confirm prompt naming this exchange, and only Confirm changes the view. The recorded history is untouched.`
+                      : "Select a line with data first."
+                  }
+                  onClick={toggleOverride}
+                >
+                  Override
+                </button>
+                {overrideOpen ? (
+                  <div
+                    className="chart-override-pop"
+                    id="chart-price-override-pop"
+                    role="group"
+                    aria-label="Override current price"
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape") return;
+                      if (overridePending !== null) cancelOverride();
+                      else setOverrideOpen(false);
+                    }}
+                  >
+                    {overridePending !== null ? (
+                      <div className="chart-override-confirm" role="status">
+                        <p>
+                          This will override the price on <b>{pendingLabel}</b> to{" "}
+                          <b>{overridePending.raw.trim()}</b> — confirm or cancel?
+                        </p>
+                        <button type="button" className="chart-override-apply" autoFocus onClick={confirmOverride}>
+                          Confirm
+                        </button>
+                        <button type="button" className="chart-override-cancel" onClick={cancelOverride}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <input
+                          id="chart-price-override"
+                          inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
+                          autoFocus
+                          aria-label="Override current price"
+                          value={overrideDraft}
+                          placeholder="e.g. 1.0050"
+                          onChange={(event) => setOverrideDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") applyOverride();
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="chart-override-apply"
+                          disabled={!canApplyOverride}
+                          onClick={applyOverride}
+                        >
+                          Apply
+                        </button>
+                        {priceOverride !== null || overrideDraft !== "" ? (
+                          <button
+                            type="button"
+                            className="chart-override-clear"
+                            aria-label="Clear price override"
+                            onClick={clearOverride}
+                          >
+                            ×
+                          </button>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </div>
           </div>
 
-          <button
-            type="button"
-            className={`chart-log-toggle${logScale ? " on" : ""}`}
-            aria-pressed={logScale}
-            onClick={() => setLogScale((value) => !value)}
-          >
-            Log
-          </button>
-
-          <div className="chart-override-wrap">
-            <button
-              type="button"
-              className={`chart-override-btn${overrideActive ? " on" : ""}`}
-              aria-expanded={overrideOpen}
-              aria-controls="chart-price-override-pop"
-              disabled={primary === null}
-              title={
-                primary
-                  ? `Adjust the ${seriesLabel(primary.def, adPosition)} line's current price — Apply shows a confirm prompt naming this exchange, and only Confirm changes the view. The recorded history is untouched.`
-                  : "Select a line with data first."
-              }
-              onClick={toggleOverride}
-            >
-              Override
-            </button>
-            {overrideOpen ? (
-              <div
-                className="chart-override-pop"
-                id="chart-price-override-pop"
-                role="group"
-                aria-label="Override current price"
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
-                  if (overridePending !== null) cancelOverride();
-                  else setOverrideOpen(false);
-                }}
-              >
-                {overridePending !== null ? (
-                  <div className="chart-override-confirm" role="status">
-                    <p>
-                      This will override the price on <b>{pendingLabel}</b> to{" "}
-                      <b>{overridePending.raw.trim()}</b> — confirm or cancel?
-                    </p>
-                    <button type="button" className="chart-override-apply" autoFocus onClick={confirmOverride}>
-                      Confirm
-                    </button>
-                    <button type="button" className="chart-override-cancel" onClick={cancelOverride}>
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <input
-                      id="chart-price-override"
-                      inputMode="decimal"
-                      autoComplete="off"
-                      spellCheck={false}
-                      autoFocus
-                      aria-label="Override current price"
-                      value={overrideDraft}
-                      placeholder="e.g. 1.0050"
-                      onChange={(event) => setOverrideDraft(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") applyOverride();
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="chart-override-apply"
-                      disabled={!canApplyOverride}
-                      onClick={applyOverride}
-                    >
-                      Apply
-                    </button>
-                    {priceOverride !== null || overrideDraft !== "" ? (
-                      <button
-                        type="button"
-                        className="chart-override-clear"
-                        aria-label="Clear price override"
-                        onClick={clearOverride}
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </>
-                )}
-              </div>
+          <div className="chart-toolbar-series">
+            <span className="chart-toolbar-label" aria-hidden="true">Exchanges</span>
+            <div className="chart-series-chips" role="group" aria-label="Choose exchange lines">
+              {SERIES_DEFS.map((def) => {
+                const active = selectedKeys.includes(def.key);
+                const isPrimary = primary?.def.key === def.key && active;
+                return (
+                  <button
+                    key={def.key}
+                    type="button"
+                    className={`chart-chip${active ? " on" : ""}${isPrimary ? " primary" : ""}`}
+                    aria-pressed={active}
+                    title={`Show or hide the ${def.label} line`}
+                    onClick={() => toggleSeries(def.key)}
+                    onDoubleClick={() => setSelectedKeys([def.key])}
+                  >
+                    <span className="chart-chip-dot" style={{ background: def.color, opacity: active ? 1 : 0.35 }} />
+                    {seriesLabel(def)}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedKeys.length < SERIES_DEFS.length ? (
+              <button type="button" className="chart-series-all" onClick={() => setSelectedKeys(DEFAULT_SELECTED_KEYS)}>
+                Show all
+              </button>
             ) : null}
           </div>
         </div>
@@ -889,10 +1035,19 @@ export default function ChartPage() {
                 <a className="chart-empty-action" href="/">
                   Open dashboard
                 </a>
-              ) : showMarketBestAction ? (
-                <button type="button" className="chart-empty-action" onClick={() => setSelectedKeys(["best"])}>
-                  Show Market best
-                </button>
+              ) : showAvailableExchangesAction ? (
+                <div className="chart-empty-actions">
+                  {availableKeys.map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="chart-empty-action"
+                      onClick={() => setSelectedKeys([key])}
+                    >
+                      Show {SERIES_DEFS.find((def) => def.key === key)?.label ?? key}
+                    </button>
+                  ))}
+                </div>
               ) : showOtherSideAction ? (
                 <button type="button" className="chart-empty-action" onClick={() => setSide(otherSide)}>
                   Switch to {otherSide === "buy" ? "Buy" : "Sell"}
@@ -907,45 +1062,55 @@ export default function ChartPage() {
                 height={height}
                 viewBox={`0 0 ${svgWidth} ${height}`}
                 role="img"
-                aria-label={`USDT ${fiat} P2P ${side} price history`}
+                aria-label={`USDT ${fiat} P2P ${side} price history for ${seriesData
+                  .map((entry) => entry.def.label)
+                  .join(", ")}`}
               >
                 <defs>
                   <linearGradient id="chart-area-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={primary.def.color} stopOpacity="0.32" />
+                    <stop offset="0%" stopColor={primary.def.color} stopOpacity="0.3" />
                     <stop offset="100%" stopColor={primary.def.color} stopOpacity="0.02" />
                   </linearGradient>
                 </defs>
 
-                {/* Horizontal grid + right-hand price axis (CoinMarketCap layout). */}
-                {yTicks.map((value, index) => (
-                  <g key={`y-${index}`}>
-                    <line
-                      x1={margin.left}
-                      x2={margin.left + plotWidth}
-                      y1={yOf(value)}
-                      y2={yOf(value)}
-                      stroke="rgba(255,255,255,0.07)"
-                    />
-                    <text
-                      x={margin.left + plotWidth + 8}
-                      y={yOf(value) + 3.5}
-                      fill="#7d8fa0"
-                      fontSize="10"
-                      fontFamily="inherit"
-                    >
-                      {formatAxisPrice(value, fiat)}
-                    </text>
-                  </g>
-                ))}
+                {/* Horizontal grid + right-hand price axis. */}
+                {yTicks.map((value, index) => {
+                  const y = yOf(value);
+                  // Hide a tick label the current-price pill would cover.
+                  const covered = badgeCoversTick(value);
+                  return (
+                    <g key={`y-${index}`}>
+                      <line
+                        x1={margin.left}
+                        x2={margin.left + plotWidth}
+                        y1={y}
+                        y2={y}
+                        stroke="rgba(255,255,255,0.07)"
+                        shapeRendering="crispEdges"
+                      />
+                      <text
+                        x={margin.left + plotWidth + 8}
+                        y={y + axisFontSize * 0.35}
+                        fill="#8fa3b5"
+                        fontSize={axisFontSize}
+                        fontFamily="inherit"
+                        opacity={covered ? 0 : 1}
+                      >
+                        {formatAxisPrice(value, fiat)}
+                      </text>
+                    </g>
+                  );
+                })}
 
                 {/* Time axis. */}
                 {xTicks.map((time, index) => (
                   <text
                     key={`x-${index}`}
                     x={xOf(time)}
-                    y={height - 10}
-                    fill="#66788a"
-                    fontSize="9.5"
+                    y={height - 9}
+                    fill="#7d8fa0"
+                    fontSize={compact ? 10 : 11}
+                    fontFamily="inherit"
                     textAnchor={index === 0 ? "start" : index === xTicks.length - 1 ? "end" : "middle"}
                   >
                     {formatTickTime(time, xDomain.end - xDomain.start)}
@@ -953,32 +1118,36 @@ export default function ChartPage() {
                 ))}
 
                 {/* Area + line for the primary series, thinner lines for the rest. */}
-                <path
-                  d={linePath(primary.drawn, xOf, yOf) +
-                    ` L${xOf(primary.drawn[primary.drawn.length - 1].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)}` +
-                    ` L${xOf(primary.drawn[0].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)} Z`}
-                  fill="url(#chart-area-fill)"
-                />
+                {primary.drawn.length > 1 ? (
+                  <path
+                    d={linePath(primary.drawn, xOf, yOf) +
+                      ` L${xOf(primary.drawn[primary.drawn.length - 1].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)}` +
+                      ` L${xOf(primary.drawn[0].t).toFixed(1)} ${(margin.top + plotHeight).toFixed(1)} Z`}
+                    fill="url(#chart-area-fill)"
+                  />
+                ) : null}
                 {seriesData.map((entry) => (
                   <path
                     key={entry.def.key}
                     d={linePath(entry.drawn, xOf, yOf)}
                     fill="none"
                     stroke={entry.def.color}
-                    strokeWidth={entry.def.key === primary.def.key ? 2.2 : 1.5}
+                    strokeWidth={entry.def.key === primary.def.key ? 2.4 : 1.6}
                     strokeLinejoin="round"
                     strokeLinecap="round"
-                    opacity={entry.def.key === primary.def.key ? 1 : 0.9}
+                    opacity={entry.def.key === primary.def.key ? 1 : 0.92}
                   />
                 ))}
-                {seriesData.filter((entry) => entry.drawn.length === 1).map((entry) => {
-                  const point = entry.drawn[0]!;
+                {/* Every visible line ends in a dot, so a one-sample series is still visible. */}
+                {seriesData.map((entry) => {
+                  const point = entry.drawn.length ? entry.drawn[entry.drawn.length - 1] : undefined;
+                  if (!point) return null;
                   return (
                     <circle
-                      key={`single-${entry.def.key}`}
+                      key={`last-${entry.def.key}`}
                       cx={xOf(point.t)}
                       cy={yOf(point.v)}
-                      r={entry.def.key === primary.def.key ? 5 : 4}
+                      r={entry.def.key === primary.def.key ? 4.5 : 3.5}
                       fill={entry.def.color}
                       stroke="#0e1420"
                       strokeWidth="2"
@@ -988,56 +1157,64 @@ export default function ChartPage() {
 
                 {/* Current price: dotted guide and a pill on the axis. */}
                 {badgeValue ? (
-                  <g>
+                  <g pointerEvents="none">
                     <line
                       x1={margin.left}
                       x2={margin.left + plotWidth}
                       y1={yOf(badgeValue.v)}
                       y2={yOf(badgeValue.v)}
                       stroke={primary.def.color}
-                      strokeOpacity="0.45"
+                      strokeOpacity="0.5"
                       strokeDasharray="3 4"
                     />
                     <rect
                       x={margin.left + plotWidth + 3}
-                      y={yOf(badgeValue.v) - 9}
-                      width={margin.right - 8}
-                      height={18}
-                      rx="4"
+                      y={badgeY - badgeHeight / 2}
+                      width={badgeWidth}
+                      height={badgeHeight}
+                      rx={badgeHeight / 2}
                       fill={primary.def.color}
                     />
                     <text
-                      x={margin.left + plotWidth + 3 + (margin.right - 8) / 2}
-                      y={yOf(badgeValue.v) + 4}
+                      x={margin.left + plotWidth + 3 + badgeWidth / 2}
+                      y={badgeY + (compact ? 3.5 : 4)}
                       fill="#06131b"
-                      fontSize="10.5"
+                      fontSize={compact ? 11 : 12}
                       fontWeight="700"
+                      fontFamily="inherit"
                       textAnchor="middle"
                     >
-                      {formatAxisPrice(badgeValue.v, fiat)}
+                      {badgeLabel}
                     </text>
                   </g>
                 ) : null}
 
-                {/* Crosshair capture area. */}
+                {/* Crosshair capture area — mouse hover, or press-and-drag on touch. */}
                 <rect
+                  className="chart-hit"
                   x={margin.left}
                   y={margin.top}
                   width={plotWidth}
                   height={plotHeight}
                   fill="transparent"
                   onPointerMove={onPointerMove}
-                  onPointerLeave={() => setHoverTime(null)}
+                  onPointerDown={onPointerDown}
+                  onPointerUp={onPointerEnd}
+                  onPointerCancel={onPointerEnd}
+                  onPointerLeave={() => {
+                    setHoverTime(null);
+                    setHoverY(null);
+                  }}
                 />
 
                 {hover ? (
                   <g pointerEvents="none">
                     <line
-                      x1={xOf(hover.anchor.t)}
-                      x2={xOf(hover.anchor.t)}
+                      x1={hoverX}
+                      x2={hoverX}
                       y1={margin.top}
                       y2={margin.top + plotHeight}
-                      stroke="rgba(255,255,255,0.28)"
+                      stroke="rgba(255,255,255,0.3)"
                       strokeDasharray="3 3"
                     />
                     {hover.rows.map((row) => (
@@ -1045,7 +1222,7 @@ export default function ChartPage() {
                         key={row.entry.def.key}
                         cx={xOf(row.point.t)}
                         cy={yOf(row.point.v)}
-                        r="4"
+                        r="4.5"
                         fill={row.entry.def.color}
                         stroke="#0e1420"
                         strokeWidth="2"
@@ -1058,45 +1235,67 @@ export default function ChartPage() {
               {hover ? (
                 <div
                   className="chart-tooltip"
-                  style={{
-                    left: Math.min(Math.max(xOf(hover.anchor.t) + 14, 8), Math.max(8, svgWidth - 178)),
-                    top: margin.top + 6,
-                  }}
+                  style={{ left: tooltipLeft, width: tooltipWidth, top: tooltipTop }}
+                  aria-hidden="true"
                 >
                   <div className="chart-tooltip-time">{formatFullTime(hover.anchor.t)}</div>
-                  {hover.rows.map((row) => (
-                    <div className="chart-tooltip-row" key={row.entry.def.key}>
+                  {hover.rows.map((row, index) => (
+                    <div className={`chart-tooltip-row${index === 0 ? " is-nearest" : ""}`} key={row.entry.def.key}>
                       <span className="chart-tooltip-label">
-                        <span className="chart-chip-dot" style={{ background: row.entry.def.color }} />
-                        {seriesLabel(row.entry.def, adPosition)}
+                        <span className="chart-chip-dot" style={{ background: row.entry.def.color, opacity: 1 }} />
+                        {seriesLabel(row.entry.def)}
                       </span>
                       <b>{formatHistoryPrice(row.point.v, fiat)}</b>
                     </div>
                   ))}
                 </div>
               ) : null}
+
+              <div className="chart-panel-caption" aria-hidden="true">
+                <span className="chart-panel-unit">USDT/{fiat} · {side === "buy" ? "Buy" : "Sell"}</span>
+                <span className="chart-panel-hint">
+                  {compact ? "Touch and drag to inspect" : "Hover the chart to inspect any moment"}
+                </span>
+              </div>
             </>
           )}
         </div>
 
+        <div className="chart-stats-head">
+          <h2>Range analysis</h2>
+          {primary ? (
+            <span className="chart-stats-source">
+              <span className="chart-chip-dot" style={{ background: primary.def.color, opacity: 1 }} />
+              {seriesLabel(primary.def)} · {side === "buy" ? "Buy" : "Sell"} · {range}
+            </span>
+          ) : null}
+        </div>
         <div className="chart-stats summary-grid" aria-label="Range analysis">
-          <div className="summary-card">
+          <div className="summary-card summary-current">
             <span className="summary-label">Current</span>
             <strong className="summary-value">
               {primaryStats ? formatHistoryPrice(primaryStats.last, fiat) : "—"}
             </strong>
+            {primary ? (
+              <span className="summary-note">
+                <span className="chart-chip-dot" style={{ background: primary.def.color, opacity: 1 }} />
+                {seriesLabel(primary.def)}
+              </span>
+            ) : null}
           </div>
-          <div className="summary-card">
+          <div className="summary-card summary-change">
             <span className="summary-label">Change in range</span>
             <strong className="summary-value" style={{ color: changeColor }}>
               {primaryStats
-                ? `${primaryStats.change >= 0 ? "+" : ""}${formatHistoryPrice(primaryStats.change, fiat)}${
-                    primaryStats.changePercent !== null
-                      ? ` (${primaryStats.changePercent >= 0 ? "+" : ""}${primaryStats.changePercent.toFixed(3)}%)`
-                      : ""
-                  }`
+                ? `${primaryStats.change >= 0 ? "+" : ""}${formatHistoryPrice(primaryStats.change, fiat)}`
                 : "—"}
             </strong>
+            {primaryStats && primaryStats.changePercent !== null ? (
+              <span className="summary-note" style={{ color: changeColor }}>
+                {primaryStats.changePercent >= 0 ? "+" : ""}
+                {primaryStats.changePercent.toFixed(3)}%
+              </span>
+            ) : null}
           </div>
           <div className="summary-card">
             <span className="summary-label">Range high</span>
